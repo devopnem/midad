@@ -1,0 +1,25 @@
+# Template file for 'midad'
+pkgname=midad
+version=0.4.0
+revision=1
+build_style=python3-pep517
+hostmakedepends="python3-setuptools python3-wheel"
+depends="python3-gobject gtk4 libadwaita libwebkitgtk60"
+short_desc="Lightweight native GTK4/Libadwaita WYSIWYG Markdown editor"
+maintainer="devopnem <devopnem@users.noreply.github.com>"
+license="GPL-3.0-or-later"
+homepage="https://github.com/devopnem/midad"
+changelog="https://github.com/devopnem/midad/releases"
+distfiles="https://github.com/devopnem/midad/archive/refs/tags/v${version}.tar.gz"
+checksum=0000000000000000000000000000000000000000000000000000000000000000
+
+do_check() {
+	python3 -m unittest discover -s tests -v
+}
+
+post_install() {
+	vinstall data/io.github.devopnem.Midad.desktop 644 usr/share/applications
+	vinstall data/io.github.devopnem.Midad.svg 644 usr/share/icons/hicolor/scalable/apps
+	vinstall data/io.github.devopnem.Midad.metainfo.xml 644 usr/share/metainfo
+	vman data/midad.1
+}

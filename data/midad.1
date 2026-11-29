@@ -1,0 +1,47 @@
+.TH MIDAD 1 "November 2026" "Midad 0.4.0" "User Commands"
+.SH NAME
+midad \- lightweight native GTK4/Libadwaita WYSIWYG Markdown editor
+.SH SYNOPSIS
+.B midad
+[\fIOPTIONS\fR] [\fIFILE\fR...]
+.SH DESCRIPTION
+.B midad
+is a native Linux Markdown editor built with GTK4, Libadwaita, and WebKitGTK 6.0.
+It supports live WYSIWYG editing, side-by-side split preview, and raw Markdown
+source editing, with automatic bidirectional (RTL/LTR) layout, YAML frontmatter,
+GitHub-flavored alerts, task lists, tables, and offline syntax highlighting.
+.SH OPTIONS
+.TP
+.B \-\-disable\-dmabuf
+Disable WebKitGTK DMA-BUF rendering (sets \fBWEBKIT_DISABLE_DMABUF_RENDERER=1\fR).
+Useful on systems or Wayland drivers where DMA-BUF causes blank surfaces.
+.TP
+.B \-\-inspector
+Enable WebKit developer inspector extras for debugging.
+.SH ENVIRONMENT
+.TP
+.B MIDAD_DISABLE_DMABUF=1
+Equivalent to passing \fB\-\-disable\-dmabuf\fR.
+.TP
+.B XDG_CONFIG_HOME
+Overrides the default configuration directory (\fI~/.config/midad/settings.json\fR).
+.SH KEYBOARD SHORTCUTS
+.TP
+.B Ctrl+N / Ctrl+O / Ctrl+S
+New document, open file, save file.
+.TP
+.B Ctrl+/
+Toggle between WYSIWYG and Source mode.
+.TP
+.B Ctrl+Shift+/
+Toggle Side-by-Side Split Preview mode.
+.TP
+.B Ctrl+F / Ctrl+H
+Open Find / Replace bar.
+.TP
+.B F9 / F11
+Toggle Document Outline sidebar / Focus mode.
+.SH AUTHOR
+Written by devopnem.
+.SH LICENSE
+GPL-3.0-or-later.

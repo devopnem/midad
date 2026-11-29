@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "midad"
+version = "0.4.0"
+description = "Lightweight native GTK4/Libadwaita WYSIWYG Markdown editor with first-class BiDi and developer features"
+readme = "README.md"
+license = { text = "GPL-3.0-or-later" }
+requires-python = ">=3.10"
+authors = [{ name = "devopnem" }]
+keywords = ["markdown", "editor", "gtk4", "libadwaita", "wysiwyg", "bidi", "rtl", "linux"]
+classifiers = [
+    "Environment :: X11 Applications :: GTK",
+    "Intended Audience :: Developers",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
+    "Programming Language :: Python :: 3",
+    "Topic :: Text Editors",
+]
+
+[project.gui-scripts]
+midad = "midad.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+midad = ["web/*"]

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=Midad
+Name[ar]=مِداد
+Comment=Lightweight WYSIWYG Markdown Editor
+Comment[ar]=محرر ماركداون خفيف بالتعديل المباشر
+Exec=midad %F
+Icon=io.github.devopnem.Midad
+Terminal=false
+Type=Application
+Categories=GTK;GNOME;Office;TextEditor;
+MimeType=text/markdown;text/x-markdown;
+StartupNotify=true
+StartupWMClass=io.github.devopnem.Midad

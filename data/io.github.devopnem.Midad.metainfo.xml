@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.devopnem.Midad</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Midad</name>
+  <name xml:lang="ar">مِداد</name>
+  <summary>Lightweight native WYSIWYG Markdown editor</summary>
+  <summary xml:lang="ar">محرر ماركداون خفيف بالتعديل المباشر</summary>
+  <description>
+    <p>
+      Midad is a fast, distraction-free Markdown editor built with GTK4,
+      Libadwaita, and WebKitGTK 6.0. It combines clean WYSIWYG editing,
+      side-by-side split preview, and raw Markdown source editing with
+      first-class bidirectional (RTL/LTR) text layout.
+    </p>
+    <p>
+      Designed for developers and writers alike, Midad supports YAML
+      frontmatter, GitHub-flavored alerts, interactive tables, task lists,
+      nested lists, syntax-highlighted fenced code blocks, relative local
+      images, live document outline, find and replace, and HTML/PDF export.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.devopnem.Midad.desktop</launchable>
+  <url type="homepage">https://github.com/devopnem/midad</url>
+  <url type="bugtracker">https://github.com/devopnem/midad/issues</url>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.4.0" date="2026-11-29">
+      <description>
+        <p>First-class RTL/LTR list and paragraph alignment, YAML frontmatter, GitHub alerts, split-view mode, slash command palette, offline syntax highlighting, relative image resolution, and bilingual English/Arabic UI.</p>
+      </description>
+    </release>
+  </releases>
+</component>
