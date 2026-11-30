@@ -30,7 +30,7 @@ gi.require_version("Adw", "1")
 gi.require_version("Gdk", "4.0")
 gi.require_version("Gtk", "4.0")
 
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 from midad import __app_id__, __version__  # noqa: E402
 from midad.config import MidadConfig  # noqa: E402
@@ -74,6 +74,8 @@ class EditorTab:
         self.editor.set_theme_preference(config.theme)
         self.editor.set_direction(config.direction)
         self.editor.set_focus_mode(config.focus_mode)
+        self.editor.set_scroll_sync(config.scroll_sync)
+        self.editor.set_arabic_font(config.arabic_font, config.arabic_font_weight)
 
     @property
     def is_clean_untitled(self) -> bool:
@@ -392,6 +394,9 @@ class MidadWindow(Adw.ApplicationWindow):
         self._syncing_toggle = True
         self._source_btn.set_active(tab.view_mode == "source")
         self._split_btn.set_active(tab.view_mode == "split")
+        self._scroll_sync_btn.set_visible(tab.view_mode == "split")
+        self._scroll_sync_btn.set_active(self._config.scroll_sync)
+        self._update_scroll_sync_btn_ui()
         self._syncing_toggle = False
         label_key = {
             "wysiwyg": "mode_wysiwyg",
@@ -555,6 +560,19 @@ class MidadWindow(Adw.ApplicationWindow):
         )
         self._source_btn.connect("toggled", self._on_source_btn_toggled)
         mode_box.append(self._source_btn)
+
+        self._scroll_sync_btn = Gtk.ToggleButton(
+            icon_name="insert-link-symbolic",
+            tooltip_text=t(
+                "scroll_sync_bound_tip"
+                if self._config.scroll_sync
+                else "scroll_sync_unbound_tip"
+            ),
+            active=self._config.scroll_sync,
+            visible=False,
+        )
+        self._scroll_sync_btn.connect("toggled", self._on_scroll_sync_btn_toggled)
+        mode_box.append(self._scroll_sync_btn)
         header.pack_end(mode_box)
 
         menu = Gio.Menu()
@@ -576,6 +594,8 @@ class MidadWindow(Adw.ApplicationWindow):
         view_sec.append(t("zoom_in"), "win.zoom-in")
         view_sec.append(t("zoom_out"), "win.zoom-out")
         view_sec.append(t("zoom_reset"), "win.zoom-reset")
+        view_sec.append(t("arabic_font_menu"), "win.choose-arabic-font")
+        view_sec.append(t("arabic_font_reset"), "win.reset-arabic-font")
         menu.append_section(t("view_section"), view_sec)
 
         dir_sub = Gio.Menu()
@@ -785,6 +805,46 @@ class MidadWindow(Adw.ApplicationWindow):
         for tab in self.all_tabs():
             tab.editor.set_direction(direction)
 
+    def choose_arabic_font_dialog(self) -> None:
+        dialog = Gtk.FontDialog(title=self._tr.t("arabic_font_dialog_title"))
+        initial_desc = None
+        if self._config.arabic_font:
+            desc_str = self._config.arabic_font
+            if self._config.arabic_font_weight:
+                desc_str = f"{desc_str} {self._config.arabic_font_weight}"
+            initial_desc = Pango.FontDescription.from_string(desc_str)
+        dialog.choose_font(self, initial_desc, None, self._on_arabic_font_chosen)
+
+    def _on_arabic_font_chosen(
+        self, dialog: Gtk.FontDialog, result: object
+    ) -> None:
+        try:
+            desc = dialog.choose_font_finish(result)
+        except GLib.Error:
+            return
+        if desc is None:
+            return
+        family = (desc.get_family() or "").strip()
+        if not family:
+            return
+        weight = int(desc.get_weight())
+        weight = weight if 100 <= weight <= 900 else 0
+        self._config.arabic_font = family
+        self._config.arabic_font_weight = weight
+        self._config.save()
+        for tab in self.all_tabs():
+            tab.editor.set_arabic_font(family, weight)
+        label = f"{family} ({weight})" if weight and weight != 400 else family
+        self.show_toast(self._tr.t("arabic_font_set", font=label))
+
+    def reset_arabic_font(self) -> None:
+        self._config.arabic_font = ""
+        self._config.arabic_font_weight = 0
+        self._config.save()
+        for tab in self.all_tabs():
+            tab.editor.set_arabic_font("", 0)
+        self.show_toast(self._tr.t("arabic_font_reset_toast"))
+
     def set_ui_lang(self, pref: str) -> None:
         self._config.ui_lang = pref
         resolved = resolve_language(pref)
@@ -825,6 +885,24 @@ class MidadWindow(Adw.ApplicationWindow):
         tab = self.active_tab()
         if tab is not None:
             tab.editor.toggle_split_mode()
+
+    def _update_scroll_sync_btn_ui(self) -> None:
+        bound = self._config.scroll_sync
+        self._scroll_sync_btn.set_tooltip_text(
+            self._tr.t("scroll_sync_bound_tip" if bound else "scroll_sync_unbound_tip")
+        )
+
+    def _on_scroll_sync_btn_toggled(self, btn: Gtk.ToggleButton) -> None:
+        if self._syncing_toggle:
+            return
+        bound = bool(btn.get_active())
+        self._config.scroll_sync = bound
+        self._update_scroll_sync_btn_ui()
+        for tab in self.all_tabs():
+            tab.editor.set_scroll_sync(bound)
+        self.show_toast(
+            self._tr.t("scroll_sync_on" if bound else "scroll_sync_off")
+        )
 
     def show_toast(self, message: str) -> None:
         toast = Adw.Toast.new(message)
@@ -1138,6 +1216,8 @@ class MidadApplication(Adw.Application):
             ("zoom-in", lambda: win.change_zoom(0.1), ["<Primary>plus", "<Primary>equal"]),
             ("zoom-out", lambda: win.change_zoom(-0.1), ["<Primary>minus"]),
             ("zoom-reset", lambda: win.change_zoom(None), ["<Primary>0"]),
+            ("choose-arabic-font", win.choose_arabic_font_dialog, []),
+            ("reset-arabic-font", win.reset_arabic_font, []),
             ("fmt-h1", lambda: win.exec_on_active("h1"), []),
             ("fmt-h2", lambda: win.exec_on_active("h2"), []),
             ("fmt-h3", lambda: win.exec_on_active("h3"), []),

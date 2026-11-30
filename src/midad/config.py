@@ -30,6 +30,9 @@ class MidadConfig:
     ui_lang: str = "system"    # "system" | "en" | "ar"
     zoom: float = 1.0
     focus_mode: bool = False
+    scroll_sync: bool = True
+    arabic_font: str = ""
+    arabic_font_weight: int = 0
     recent_files: list[str] = field(default_factory=list)
 
     @classmethod
@@ -61,6 +64,13 @@ class MidadConfig:
             cfg.zoom = max(0.7, min(2.0, float(raw["zoom"])))
         if isinstance(raw.get("focus_mode"), bool):
             cfg.focus_mode = raw["focus_mode"]
+        if isinstance(raw.get("scroll_sync"), bool):
+            cfg.scroll_sync = raw["scroll_sync"]
+        if isinstance(raw.get("arabic_font"), str):
+            cfg.arabic_font = raw["arabic_font"].strip()
+        if isinstance(raw.get("arabic_font_weight"), int):
+            w = raw["arabic_font_weight"]
+            cfg.arabic_font_weight = w if 100 <= w <= 900 else 0
         if isinstance(raw.get("recent_files"), list):
             cfg.recent_files = [
                 str(p) for p in raw["recent_files"] if isinstance(p, str)

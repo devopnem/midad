@@ -51,7 +51,17 @@ class TestMidadIntegrity(unittest.TestCase):
             self.assertEqual(loaded.direction, "rtl")
             self.assertEqual(loaded.ui_lang, "ar")
             self.assertAlmostEqual(loaded.zoom, 1.25)
+            self.assertTrue(loaded.scroll_sync)
             self.assertEqual(loaded.recent_files, ["/tmp/a.md", "/tmp/b.md"])
+
+            cfg.scroll_sync = False
+            cfg.arabic_font = "Cairo"
+            cfg.arabic_font_weight = 500
+            cfg.save(cfg_path)
+            reloaded = MidadConfig.load(cfg_path)
+            self.assertFalse(reloaded.scroll_sync)
+            self.assertEqual(reloaded.arabic_font, "Cairo")
+            self.assertEqual(reloaded.arabic_font_weight, 500)
 
             cfg_path.write_text(
                 json.dumps({"zoom": 9.9, "theme": "invalid", "ui_lang": "xx", "window_width": 10}),

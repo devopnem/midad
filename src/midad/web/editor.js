@@ -17,6 +17,11 @@
   let metaTimer = null;
   let undoTimer = null;
   let splitSyncTimer = null;
+  let scrollSyncEnabled = true;
+  let scrollSyncOrigin = null;
+  let scrollSyncReleaseTimer = null;
+  let customArabicFont = "";
+  let customArabicWeight = 0;
 
   const undoStack = [];
   let undoIndex = -1;
@@ -133,7 +138,25 @@
 
   // --- First-class BiDi Direction Detection ---
   const RTL_RE = /[\u0591-\u07FF\u08A0-\u08FF\uFB1D-\uFDFD\uFE70-\uFEFC]/;
+  const ARABIC_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
   const LTR_RE = /[A-Za-z\u00C0-\u02B8]/;
+
+  function hasArabic(rawText) {
+    return ARABIC_RE.test(String(rawText || ""));
+  }
+
+  function dirLangAttrs(rawText, explicitDir) {
+    const dir = explicitDir || detectDir(rawText);
+    return dir === "rtl" && hasArabic(rawText) ? `dir="rtl" lang="ar"` : `dir="${dir}"`;
+  }
+
+  function syncSourceLang() {
+    if (hasArabic(sourceArea.value)) {
+      sourceArea.setAttribute("lang", "ar");
+    } else {
+      sourceArea.removeAttribute("lang");
+    }
+  }
 
   function detectDir(rawText) {
     // Strip Markdown prefixes, inline code, and URLs so Arabic text starting with `code` still detects RTL
@@ -159,14 +182,27 @@
     if (el.classList.contains("code-block") || el.classList.contains("frontmatter-block")) {
       return;
     }
-    const dir = detectDir(el.textContent || "");
+    const txt = el.textContent || "";
+    const dir = detectDir(txt);
     el.setAttribute("dir", dir);
+    if (dir === "rtl" && hasArabic(txt)) {
+      el.setAttribute("lang", "ar");
+    } else {
+      el.removeAttribute("lang");
+    }
     if (el.tagName === "LI") {
       const parentList = el.parentElement;
       if (parentList && (parentList.tagName === "UL" || parentList.tagName === "OL")) {
         const firstLi = parentList.querySelector(":scope > li");
         if (firstLi) {
-          parentList.setAttribute("dir", detectDir(firstLi.textContent || ""));
+          const firstTxt = firstLi.textContent || "";
+          const pDir = detectDir(firstTxt);
+          parentList.setAttribute("dir", pDir);
+          if (pDir === "rtl" && hasArabic(firstTxt)) {
+            parentList.setAttribute("lang", "ar");
+          } else {
+            parentList.removeAttribute("lang");
+          }
         }
       }
     }
@@ -306,7 +342,7 @@
         .map((h, idx) => {
           const al = alignments[idx] || "";
           const alAttr = al ? ` data-align="${al}"` : "";
-          return `<th dir="${detectDir(h)}"${alAttr}>${parseInline(h)}</th>`;
+          return `<th ${dirLangAttrs(h)}${alAttr}>${parseInline(h)}</th>`;
         })
         .join("") +
       "</tr></thead>";
@@ -322,7 +358,7 @@
                 const cell = r[idx] || "";
                 const al = alignments[idx] || "";
                 const alAttr = al ? ` data-align="${al}"` : "";
-                return `<td dir="${detectDir(cell)}"${alAttr}>${parseInline(cell)}</td>`;
+                return `<td ${dirLangAttrs(cell)}${alAttr}>${parseInline(cell)}</td>`;
               })
               .join("") +
             "</tr>"
@@ -360,13 +396,14 @@
       });
   }
 
-  function createTaskItemHtml(checked, contentHtml, dir = "auto") {
-    const chk = checked ? " checked" : "";
+  function createTaskItemHtml(checked, contentHtml, dir = "auto", rawText = "") {
     const state = checked ? "true" : "false";
+    const checkedAttr = checked ? " checked" : "";
+    const langAttr = dir === "rtl" && hasArabic(rawText || contentHtml) ? ' lang="ar"' : "";
     return (
-      `<li class="task-item" data-checked="${state}" dir="${dir}">` +
-      `<input type="checkbox" class="task-checkbox" contenteditable="false"${chk}>` +
-      `<span class="task-text" dir="${dir}">${contentHtml || "<br>"}</span>` +
+      `<li class="task-item" data-checked="${state}" dir="${dir}"${langAttr}>` +
+      `<input type="checkbox" class="task-checkbox"${checkedAttr} contenteditable="false">` +
+      `<span class="task-text" dir="${dir}"${langAttr}>${contentHtml || "<br>"}</span>` +
       `</li>`
     );
   }
@@ -423,21 +460,28 @@
         if (it.type !== listType) break;
         const itemDir = detectDir(it.text);
         if (listType === "task") {
-          parts.push(createTaskItemHtml(it.checked, parseInline(it.text), itemDir));
+          parts.push(createTaskItemHtml(it.checked, parseInline(it.text), itemDir, it.text));
         } else {
-          parts.push(`<li dir="${itemDir}">${parseInline(it.text)}</li>`);
+          parts.push(`<li ${dirLangAttrs(it.text, itemDir)}>${parseInline(it.text)}</li>`);
         }
         cur++;
       }
 
       return {
-        html: `<${tag}${cls} dir="${listDir}">${parts.join("")}</${tag}>`,
+        html: `<${tag}${cls} ${dirLangAttrs(first.text, listDir)}>${parts.join("")}</${tag}>`,
         nextIdx: cur,
       };
     }
 
-    const res = buildTree(0, items[0].indent);
-    return { html: res.html, nextIdx: i };
+    let cur = 0;
+    const htmlParts = [];
+    while (cur < items.length) {
+      const res = buildTree(cur, items[cur].indent);
+      if (res.html) htmlParts.push(res.html);
+      if (res.nextIdx <= cur) break;
+      cur = res.nextIdx;
+    }
+    return { html: htmlParts.join(""), nextIdx: i };
   }
 
   function markdownToHtml(md) {
@@ -486,7 +530,7 @@
       if (headingMatch) {
         const lvl = headingMatch[1].length;
         const text = headingMatch[2];
-        out.push(`<h${lvl} dir="${detectDir(text)}">${parseInline(text)}</h${lvl}>`);
+        out.push(`<h${lvl} ${dirLangAttrs(text)}>${parseInline(text)}</h${lvl}>`);
         i++;
         continue;
       }
@@ -539,12 +583,11 @@
             .join("\n")
             .split(/\n{2,}/)
             .map((chunk) => {
-              const cDir = detectDir(chunk);
-              return `<p dir="${cDir}">${chunk.split("\n").map(parseInline).join("<br>")}</p>`;
+              return `<p ${dirLangAttrs(chunk)}>${chunk.split("\n").map(parseInline).join("<br>")}</p>`;
             })
             .join("");
           out.push(
-            `<div class="gh-alert" data-alert="${alertType}" dir="${dir}">` +
+            `<div class="gh-alert" data-alert="${alertType}" ${dirLangAttrs(bodyLines.join(" "), dir)}>` +
             `<div class="gh-alert-title" contenteditable="false">${alertType}</div>` +
             `${bodyHtml || `<p dir="${dir}"><br></p>`}` +
             `</div>`
@@ -555,11 +598,10 @@
             .join("\n")
             .split(/\n{2,}/)
             .map((chunk) => {
-              const cDir = detectDir(chunk);
-              return `<p dir="${cDir}">${chunk.split("\n").map(parseInline).join("<br>")}</p>`;
+              return `<p ${dirLangAttrs(chunk)}>${chunk.split("\n").map(parseInline).join("<br>")}</p>`;
             })
             .join("");
-          out.push(`<blockquote dir="${dir}">${paragraphs}</blockquote>`);
+          out.push(`<blockquote ${dirLangAttrs(quoteLines.join(" "), dir)}>${paragraphs}</blockquote>`);
         }
         continue;
       }
@@ -577,7 +619,7 @@
         continue;
       }
 
-      out.push(`<p dir="${detectDir(line)}">${parseInline(line)}</p>`);
+      out.push(`<p ${dirLangAttrs(line)}>${parseInline(line)}</p>`);
       i++;
     }
 
@@ -1716,7 +1758,35 @@
     if (viewMode !== "source") updateFocusBlock();
   });
 
+  function syncScroll(fromEl, toEl, origin) {
+    if (!scrollSyncEnabled || viewMode !== "split") return;
+    if (scrollSyncOrigin && scrollSyncOrigin !== origin) return;
+    const fromMax = fromEl.scrollHeight - fromEl.clientHeight;
+    const toMax = toEl.scrollHeight - toEl.clientHeight;
+    if (fromMax <= 0 || toMax <= 0) return;
+    scrollSyncOrigin = origin;
+    const ratio = fromEl.scrollTop / fromMax;
+    toEl.scrollTop = Math.round(ratio * toMax);
+    clearTimeout(scrollSyncReleaseTimer);
+    scrollSyncReleaseTimer = setTimeout(() => {
+      scrollSyncOrigin = null;
+    }, 60);
+  }
+
+  wysiwygPane.addEventListener(
+    "scroll",
+    () => syncScroll(wysiwygPane, sourceArea, "wysiwyg"),
+    { passive: true }
+  );
+
+  sourceArea.addEventListener(
+    "scroll",
+    () => syncScroll(sourceArea, wysiwygPane, "source"),
+    { passive: true }
+  );
+
   sourceArea.addEventListener("input", () => {
+    syncSourceLang();
     markDirty();
     if (viewMode === "split") {
       clearTimeout(splitSyncTimer);
@@ -1724,6 +1794,9 @@
         suppressDirty = true;
         editor.innerHTML = markdownToHtml(sourceArea.value);
         suppressDirty = false;
+        if (scrollSyncEnabled) {
+          syncScroll(sourceArea, wysiwygPane, "source");
+        }
       }, 120);
     }
   });
@@ -1750,10 +1823,21 @@
     clearFindHighlights();
     closeSlashMenu();
 
+    const prevMode = viewMode;
+    let prevScrollRatio = 0;
+    if (prevMode === "wysiwyg") {
+      const docEl = document.scrollingElement || document.documentElement;
+      const max = docEl.scrollHeight - docEl.clientHeight;
+      if (max > 0) prevScrollRatio = docEl.scrollTop / max;
+    } else {
+      const max = sourceArea.scrollHeight - sourceArea.clientHeight;
+      if (max > 0) prevScrollRatio = sourceArea.scrollTop / max;
+    }
+
     // Sync content before switching
     if (viewMode === "wysiwyg" && (nextMode === "source" || nextMode === "split")) {
       sourceArea.value = htmlToMarkdown(editor);
-      sourceArea.scrollTop = 0;
+      syncSourceLang();
     } else if ((viewMode === "source" || viewMode === "split") && nextMode === "wysiwyg") {
       suppressDirty = true;
       editor.innerHTML = markdownToHtml(sourceArea.value);
@@ -1775,6 +1859,14 @@
 
     if (viewMode === "wysiwyg") {
       editor.focus();
+    } else if (viewMode === "split") {
+      sourceArea.focus();
+      requestAnimationFrame(() => {
+        const sMax = sourceArea.scrollHeight - sourceArea.clientHeight;
+        const wMax = wysiwygPane.scrollHeight - wysiwygPane.clientHeight;
+        if (sMax > 0) sourceArea.scrollTop = Math.round(prevScrollRatio * sMax);
+        if (wMax > 0) wysiwygPane.scrollTop = Math.round(prevScrollRatio * wMax);
+      });
     } else {
       sourceArea.focus();
       sourceArea.setSelectionRange(0, 0);
@@ -1819,11 +1911,50 @@
       if (enabled) updateFocusBlock();
     },
 
+    setScrollSync(enabled) {
+      scrollSyncEnabled = Boolean(enabled);
+      if (scrollSyncEnabled && viewMode === "split") {
+        syncScroll(wysiwygPane, sourceArea, "wysiwyg");
+      }
+    },
+
+    setArabicFont(fontFamily, fontWeight = 0) {
+      customArabicFont = String(fontFamily || "").trim();
+      const w = Number(fontWeight) || 0;
+      customArabicWeight = w >= 100 && w <= 900 ? Math.round(w) : 0;
+      const rootStyle = document.documentElement.style;
+      if (customArabicFont) {
+        const quoted = JSON.stringify(customArabicFont);
+        rootStyle.setProperty(
+          "--font-arabic",
+          `${quoted}, "Noto Sans Arabic", "IBM Plex Sans Arabic", "Cairo", "Tajawal", "Vazirmatn", "Noto Naskh Arabic", "Amiri", sans-serif`
+        );
+        rootStyle.setProperty(
+          "--font-sans",
+          `"Adwaita Sans", "Cantarell", ${quoted}, "Noto Sans Arabic", "Noto Naskh Arabic", "IBM Plex Sans Arabic", "Amiri", system-ui, sans-serif`
+        );
+        rootStyle.setProperty(
+          "--font-mono",
+          `"JetBrains Mono", "Adwaita Mono", ${quoted}, "Noto Sans Arabic", "Noto Naskh Arabic", "IBM Plex Sans Arabic", "Amiri", "DejaVu Sans Mono", monospace`
+        );
+      } else {
+        rootStyle.removeProperty("--font-arabic");
+        rootStyle.removeProperty("--font-sans");
+        rootStyle.removeProperty("--font-mono");
+      }
+      if (customArabicWeight > 0) {
+        rootStyle.setProperty("--font-arabic-weight", String(customArabicWeight));
+      } else {
+        rootStyle.removeProperty("--font-arabic-weight");
+      }
+    },
+
     setMarkdown(md) {
       clearFindHighlights();
       closeSlashMenu();
       suppressDirty = true;
       sourceArea.value = md || "";
+      syncSourceLang();
       editor.innerHTML = markdownToHtml(md || "");
       undoStack.length = 0;
       undoIndex = -1;
@@ -1849,13 +1980,22 @@
       clone.querySelectorAll(".code-toolbar, .table-toolbar, .frontmatter-block").forEach((n) => n.remove());
       const bodyClass = document.body.classList.contains("dark") ? "dark" : "";
       const dir = document.body.dataset.dir || "auto";
+      const extraFontCss =
+        customArabicFont || customArabicWeight > 0
+          ? `:root {${
+              customArabicFont
+                ? ` --font-arabic: ${JSON.stringify(customArabicFont)}, "Noto Sans Arabic", "Noto Naskh Arabic", "Amiri", sans-serif;`
+                : ""
+            }${customArabicWeight > 0 ? ` --font-arabic-weight: ${customArabicWeight};` : ""} }`
+          : "";
       return `<!DOCTYPE html>
 <html lang="${uiLang}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${title}</title>
-  <style>${css}</style>
+  <style>${css}
+${extraFontCss}</style>
 </head>
 <body class="${bodyClass}" data-dir="${dir}" data-mode="wysiwyg">
   <main class="page-wrap">

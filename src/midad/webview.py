@@ -56,6 +56,9 @@ class MarkdownWebView(WebKit.WebView):
         self._direction_pref: str = "auto"
         self._ui_lang: str = ui_lang
         self._focus_mode: bool = False
+        self._scroll_sync: bool = True
+        self._arabic_font: str = ""
+        self._arabic_font_weight: int = 0
 
         self.set_vexpand(True)
         self.set_hexpand(True)
@@ -140,6 +143,8 @@ class MarkdownWebView(WebKit.WebView):
             self.sync_theme()
             self.set_direction(self._direction_pref)
             self.set_focus_mode(self._focus_mode)
+            self.set_scroll_sync(self._scroll_sync)
+            self.set_arabic_font(self._arabic_font, self._arabic_font_weight)
             if self._pending_base_href is not None:
                 self.set_base_href(self._pending_base_href)
                 self._pending_base_href = None
@@ -208,6 +213,19 @@ class MarkdownWebView(WebKit.WebView):
         self._focus_mode = bool(enabled)
         self._run_js(
             f"window.MidadEditor?.setFocusMode({json.dumps(self._focus_mode)});"
+        )
+
+    def set_scroll_sync(self, enabled: bool) -> None:
+        self._scroll_sync = bool(enabled)
+        self._run_js(
+            f"window.MidadEditor?.setScrollSync({json.dumps(self._scroll_sync)});"
+        )
+
+    def set_arabic_font(self, font_family: str, font_weight: int = 0) -> None:
+        self._arabic_font = (font_family or "").strip()
+        self._arabic_font_weight = font_weight if 100 <= font_weight <= 900 else 0
+        self._run_js(
+            f"window.MidadEditor?.setArabicFont({json.dumps(self._arabic_font)}, {json.dumps(self._arabic_font_weight)});"
         )
 
     def set_markdown(self, content: str) -> None:

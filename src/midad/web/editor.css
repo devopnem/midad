@@ -30,9 +30,11 @@
   --al-warning: #9a6700;
   --al-caution: #cf222e;
 
-  --font-sans: "Cantarell", "Noto Sans Arabic", "IBM Plex Sans Arabic", "DejaVu Sans", system-ui, sans-serif;
-  --font-ui: "Cantarell", "Noto Sans Arabic", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", "Adwaita Mono", "DejaVu Sans Mono", monospace;
+  --font-arabic: "Noto Sans Arabic", "IBM Plex Sans Arabic", "Cairo", "Tajawal", "Vazirmatn", "Noto Naskh Arabic", "Amiri", "KacstOne", "Geeza Pro", "Tahoma", sans-serif;
+  --font-arabic-weight: 400;
+  --font-sans: "Adwaita Sans", "Cantarell", "Noto Sans Arabic", "Noto Naskh Arabic", "IBM Plex Sans Arabic", "Amiri", "Cairo", "Tajawal", "Vazirmatn", system-ui, sans-serif;
+  --font-ui: "Adwaita Sans", "Cantarell", "Noto Sans Arabic", "Noto Naskh Arabic", "Amiri", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Adwaita Mono", "Noto Sans Arabic", "Noto Naskh Arabic", "IBM Plex Sans Arabic", "Amiri", "DejaVu Sans Mono", monospace;
 }
 
 html.dark, body.dark {
@@ -184,6 +186,34 @@ body.focus-mode .markdown-body > *:hover {
 body[data-dir="auto"] .markdown-body [dir="rtl"] {
   direction: rtl;
   text-align: right;
+}
+
+/* Consistent flat-baseline Arabic shaping (prevents Nastaliq/DejaVu per-glyph fallback) */
+.markdown-body [dir="rtl"],
+.markdown-body [lang="ar"],
+body[data-dir="rtl"] .markdown-body {
+  font-family: var(--font-arabic);
+  font-weight: var(--font-arabic-weight);
+  font-feature-settings: "kern" 1, "liga" 1, "calt" 1, "ccmp" 1, "mark" 1, "mkmk" 1;
+  text-rendering: optimizeLegibility;
+}
+
+.markdown-body [dir="rtl"] strong,
+.markdown-body [dir="rtl"] b,
+.markdown-body [lang="ar"] strong,
+.markdown-body [lang="ar"] b,
+.markdown-body h1[dir="rtl"],
+.markdown-body h2[dir="rtl"],
+.markdown-body h3[dir="rtl"],
+.markdown-body h4[dir="rtl"],
+.markdown-body h5[dir="rtl"],
+.markdown-body h6[dir="rtl"] {
+  font-weight: 700;
+}
+
+.source-body[lang="ar"] {
+  font-feature-settings: "kern" 1, "liga" 1, "calt" 1, "ccmp" 1, "mark" 1, "mkmk" 1;
+  text-rendering: optimizeLegibility;
 }
 
 body[data-dir="auto"] .markdown-body [dir="ltr"] {
