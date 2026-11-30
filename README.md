@@ -6,7 +6,7 @@ A lightweight, native Linux WYSIWYG Markdown editor built with **GTK4**, **Libad
 
 ## Features
 
-- **3-Way Editing Modes:** Seamless switching between **WYSIWYG** (`Ctrl+/`), **Side-by-Side Split Preview** (`Ctrl+Shift+/`), and **Raw Markdown Source**.
+- **3-Way Editing Modes:** Seamless switching between **WYSIWYG** (`Ctrl+/`), **Side-by-Side Split Preview** (`Ctrl+Shift+/`) with optional bidirectional scroll sync, and **Raw Markdown Source**.
 - **First-Class BiDi (RTL + LTR):** Per-block directional detection (`rtl` / `ltr`) for paragraphs, headings, blockquotes, tables, and nested lists—keeping Arabic flush-right with right-side bullets while isolating inline code and fenced code blocks strictly `LTR`.
 - **Built for Developers:**
   - **YAML Frontmatter** card (`--- ... ---`) preserved byte-for-byte for Hugo, Jekyll, Astro, Obsidian, and Pandoc.

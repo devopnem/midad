@@ -1,5 +1,5 @@
 PKGNAME := midad
-VERSION := 0.4.0
+VERSION := 0.5.0
 REVISION := 1
 PYTHON := python3
 PREFIX ?= $(HOME)/.local
