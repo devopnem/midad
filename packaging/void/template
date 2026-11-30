@@ -1,6 +1,6 @@
 # Template file for 'midad'
 pkgname=midad
-version=0.4.0
+version=0.6.0
 revision=1
 build_style=python3-pep517
 hostmakedepends="python3-setuptools python3-wheel"

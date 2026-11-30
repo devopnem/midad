@@ -37,6 +37,7 @@ class MarkdownWebView(WebKit.WebView):
         on_toast: Callable[[str], None],
         on_meta: Callable[[list[dict[str, Any]], dict[str, int]], None] | None = None,
         on_find_result: Callable[[int, int], None] | None = None,
+        on_active_heading: Callable[[str], None] | None = None,
         ui_lang: str = "en",
         copied_toast: str = "Code copied",
         enable_inspector: bool = False,
@@ -47,16 +48,19 @@ class MarkdownWebView(WebKit.WebView):
         self._on_toast = on_toast
         self._on_meta = on_meta
         self._on_find_result = on_find_result
+        self._on_active_heading = on_active_heading
         self._copied_toast = copied_toast
 
         self._ready = False
         self._pending_markdown: str | None = None
+        self._pending_baseline: str | None = None
         self._pending_base_href: str | None = None
         self._theme_pref: str = "system"
         self._direction_pref: str = "auto"
         self._ui_lang: str = ui_lang
         self._focus_mode: bool = False
         self._scroll_sync: bool = True
+        self._show_diff_markers: bool = True
         self._arabic_font: str = ""
         self._arabic_font_weight: int = 0
 
@@ -127,6 +131,25 @@ class MarkdownWebView(WebKit.WebView):
             display.get_clipboard().set(text)
         self._on_toast(toast_msg or self._copied_toast)
 
+    def copy_rich_to_clipboard(
+        self, html: str, plain: str, toast_msg: str | None = None
+    ) -> None:
+        display = Gdk.Display.get_default()
+        if display is not None:
+            clipboard = display.get_clipboard()
+            try:
+                html_provider = Gdk.ContentProvider.new_for_bytes(
+                    "text/html", GLib.Bytes.new(html.encode("utf-8"))
+                )
+                text_provider = Gdk.ContentProvider.new_for_bytes(
+                    "text/plain;charset=utf-8", GLib.Bytes.new(plain.encode("utf-8"))
+                )
+                union = Gdk.ContentProvider.new_union([html_provider, text_provider])
+                clipboard.set_content(union)
+            except Exception:
+                clipboard.set(plain)
+        self._on_toast(toast_msg or self._copied_toast)
+
     def _on_script_message(
         self, _manager: WebKit.UserContentManager, value: object
     ) -> None:
@@ -144,10 +167,14 @@ class MarkdownWebView(WebKit.WebView):
             self.set_direction(self._direction_pref)
             self.set_focus_mode(self._focus_mode)
             self.set_scroll_sync(self._scroll_sync)
+            self.set_show_diff_markers(self._show_diff_markers)
             self.set_arabic_font(self._arabic_font, self._arabic_font_weight)
             if self._pending_base_href is not None:
                 self.set_base_href(self._pending_base_href)
                 self._pending_base_href = None
+            if self._pending_baseline is not None:
+                self.set_saved_baseline(self._pending_baseline)
+                self._pending_baseline = None
             if self._pending_markdown is not None:
                 self.set_markdown(self._pending_markdown)
                 self._pending_markdown = None
@@ -169,6 +196,8 @@ class MarkdownWebView(WebKit.WebView):
             stats = msg.get("stats", {})
             if isinstance(outline, list) and isinstance(stats, dict):
                 self._on_meta(outline, stats)
+        elif event == "activeHeading" and self._on_active_heading is not None:
+            self._on_active_heading(str(msg.get("id", "")))
         elif event == "findResult" and self._on_find_result is not None:
             self._on_find_result(
                 int(msg.get("current", 0)),
@@ -221,6 +250,12 @@ class MarkdownWebView(WebKit.WebView):
             f"window.MidadEditor?.setScrollSync({json.dumps(self._scroll_sync)});"
         )
 
+    def set_show_diff_markers(self, enabled: bool) -> None:
+        self._show_diff_markers = bool(enabled)
+        self._run_js(
+            f"window.MidadEditor?.setShowDiffMarkers({json.dumps(self._show_diff_markers)});"
+        )
+
     def set_arabic_font(self, font_family: str, font_weight: int = 0) -> None:
         self._arabic_font = (font_family or "").strip()
         self._arabic_font_weight = font_weight if 100 <= font_weight <= 900 else 0
@@ -233,6 +268,29 @@ class MarkdownWebView(WebKit.WebView):
             self._pending_markdown = content
             return
         self._run_js(f"window.MidadEditor?.setMarkdown({json.dumps(content)});")
+
+    def set_saved_baseline(self, content: str) -> None:
+        if not self._ready:
+            self._pending_baseline = content
+            return
+        self._run_js(f"window.MidadEditor?.setSavedBaseline({json.dumps(content)});")
+
+    def set_previous_version(self, content: str | None) -> None:
+        self._run_js(f"window.MidadEditor?.setPreviousVersion({json.dumps(content)});")
+
+    def set_external_disk_content(self, content: str | None) -> None:
+        self._run_js(
+            f"window.MidadEditor?.setExternalDiskContent({json.dumps(content)});"
+        )
+
+    def toggle_diff_drawer(self, mode: str | None = None) -> None:
+        self._run_js(f"window.MidadEditor?.toggleDiffDrawer({json.dumps(mode)});")
+
+    def open_diff_drawer(self, mode: str = "saved") -> None:
+        self._run_js(f"window.MidadEditor?.openDiffDrawer({json.dumps(mode)});")
+
+    def insert_or_update_toc(self) -> None:
+        self._run_js("window.MidadEditor?.insertOrUpdateToc();")
 
     def get_markdown(self, callback: Callable[[str], None]) -> None:
         def _on_eval(source: WebKit.WebView, result: object) -> None:
@@ -288,6 +346,29 @@ class MarkdownWebView(WebKit.WebView):
             _on_eval,
         )
 
+    def get_rich_copy_payload(self, callback: Callable[[str, str], None]) -> None:
+        def _on_eval(source: WebKit.WebView, result: object) -> None:
+            raw = ""
+            try:
+                val = source.evaluate_javascript_finish(result)
+                raw = val.to_string() if val is not None else ""
+            except GLib.Error:
+                raw = ""
+            try:
+                parsed = json.loads(raw) if raw else {}
+            except json.JSONDecodeError:
+                parsed = {}
+            callback(str(parsed.get("html", "")), str(parsed.get("plain", "")))
+
+        self.evaluate_javascript(
+            "window.MidadEditor ? window.MidadEditor.getRichCopyPayload() : ''",
+            -1,
+            None,
+            None,
+            None,
+            _on_eval,
+        )
+
     def exec_command(self, cmd: str, arg: str | None = None) -> None:
         payload = json.dumps({"cmd": cmd, "arg": arg})
         self._run_js(f"window.MidadEditor?.execCommand({payload});")
@@ -301,6 +382,11 @@ class MarkdownWebView(WebKit.WebView):
     def scroll_to_heading(self, heading_id: str, line: int | None = None) -> None:
         self._run_js(
             f"window.MidadEditor?.scrollToHeading({json.dumps(heading_id)}, {json.dumps(line)});"
+        )
+
+    def delete_heading_section(self, heading_id: str, line: int | None = None) -> None:
+        self._run_js(
+            f"window.MidadEditor?.deleteHeadingSection({json.dumps(heading_id)}, {json.dumps(line)});"
         )
 
     def find_text(self, query: str, case_sensitive: bool = False) -> None:
@@ -334,8 +420,22 @@ class MarkdownWebView(WebKit.WebView):
         self._run_js("window.MidadEditor?.redo();")
 
     def print_document(self, parent: Gtk.Window) -> None:
-        op = WebKit.PrintOperation.new(self)
-        op.run_dialog(parent)
+        def _on_prepared(source: WebKit.WebView, result: object) -> None:
+            try:
+                source.evaluate_javascript_finish(result)
+            except GLib.Error:
+                pass
+            op = WebKit.PrintOperation.new(self)
+            op.run_dialog(parent)
+
+        self.evaluate_javascript(
+            "window.MidadEditor ? window.MidadEditor.prepareForPrint() : true",
+            -1,
+            None,
+            None,
+            None,
+            _on_prepared,
+        )
 
     def _run_js(self, script: str) -> None:
         self.evaluate_javascript(script, -1, None, None, None, None)

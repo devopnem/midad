@@ -31,6 +31,7 @@ class MidadConfig:
     zoom: float = 1.0
     focus_mode: bool = False
     scroll_sync: bool = True
+    show_diff_markers: bool = True
     arabic_font: str = ""
     arabic_font_weight: int = 0
     recent_files: list[str] = field(default_factory=list)
@@ -66,6 +67,8 @@ class MidadConfig:
             cfg.focus_mode = raw["focus_mode"]
         if isinstance(raw.get("scroll_sync"), bool):
             cfg.scroll_sync = raw["scroll_sync"]
+        if isinstance(raw.get("show_diff_markers"), bool):
+            cfg.show_diff_markers = raw["show_diff_markers"]
         if isinstance(raw.get("arabic_font"), str):
             cfg.arabic_font = raw["arabic_font"].strip()
         if isinstance(raw.get("arabic_font_weight"), int):

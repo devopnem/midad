@@ -7,7 +7,7 @@
   <title>Midad</title>
   <style>/*__INLINE_CSS__*/</style>
 </head>
-<body data-dir="auto" data-mode="wysiwyg">
+<body data-dir="auto" data-mode="wysiwyg" class="show-diff-markers">
   <main class="workspace">
     <section class="pane pane-source hidden" id="source-pane">
       <textarea
@@ -34,6 +34,27 @@
 
   <!-- Slash command palette -->
   <div id="slash-menu" class="slash-menu hidden" role="listbox"></div>
+
+  <!-- Inline Diff Drawer -->
+  <div id="diff-drawer" class="diff-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="diff-card" dir="auto">
+      <div class="diff-header">
+        <div class="diff-title-group">
+          <h3 id="diff-title" class="diff-title">Changes (Diff)</h3>
+          <div id="diff-stats" class="diff-stats"></div>
+        </div>
+        <div class="diff-controls">
+          <div class="diff-mode-tabs" id="diff-mode-tabs">
+            <button type="button" class="diff-tab active" data-diff-mode="saved">Last Save</button>
+            <button type="button" class="diff-tab" data-diff-mode="previous">Previous</button>
+            <button type="button" class="diff-tab hidden" data-diff-mode="disk">Disk</button>
+          </div>
+          <button type="button" id="diff-close" class="diff-close-btn" aria-label="Close">✕</button>
+        </div>
+      </div>
+      <div id="diff-body" class="diff-body"></div>
+    </div>
+  </div>
 
   <!-- Inline modal for Link / Table insertion -->
   <div id="midad-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">

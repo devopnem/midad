@@ -1,9 +1,11 @@
-"""Automated verification suite for Midad (Python modules, i18n, and Void packaging)."""
+"""Automated verification suite for Midad (Python modules, i18n, JS engine, and Void packaging)."""
 
 from __future__ import annotations
 
 import json
 import py_compile
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -52,14 +54,17 @@ class TestMidadIntegrity(unittest.TestCase):
             self.assertEqual(loaded.ui_lang, "ar")
             self.assertAlmostEqual(loaded.zoom, 1.25)
             self.assertTrue(loaded.scroll_sync)
+            self.assertTrue(loaded.show_diff_markers)
             self.assertEqual(loaded.recent_files, ["/tmp/a.md", "/tmp/b.md"])
 
             cfg.scroll_sync = False
+            cfg.show_diff_markers = False
             cfg.arabic_font = "Cairo"
             cfg.arabic_font_weight = 500
             cfg.save(cfg_path)
             reloaded = MidadConfig.load(cfg_path)
             self.assertFalse(reloaded.scroll_sync)
+            self.assertFalse(reloaded.show_diff_markers)
             self.assertEqual(reloaded.arabic_font, "Cairo")
             self.assertEqual(reloaded.arabic_font_weight, 500)
 
@@ -81,6 +86,113 @@ class TestMidadIntegrity(unittest.TestCase):
         ar_tr = Translator("ar")
         self.assertEqual(en_tr.t("app_name"), "Midad")
         self.assertIn("مِداد", ar_tr.t("app_name"))
+        self.assertIn("Rich Text", en_tr.t("copy_rich_text"))
+        self.assertIn("نسخ نص منسق", ar_tr.t("copy_rich_text"))
+
+    def test_web_assets_and_js_features(self) -> None:
+        web_dir = SRC / "midad" / "web"
+        html = (web_dir / "index.html").read_text(encoding="utf-8")
+        css = (web_dir / "editor.css").read_text(encoding="utf-8")
+        js = (web_dir / "editor.js").read_text(encoding="utf-8")
+
+        self.assertIn('id="diff-drawer"', html)
+        self.assertIn(".toc-block", css)
+        self.assertIn('[data-diff="added"]', css)
+        self.assertIn("activeHeading", js)
+        self.assertIn("getRichCopyPayload", js)
+        self.assertIn("prepareForPrint", js)
+        self.assertIn("insertOrUpdateToc", js)
+        self.assertIn("computeLineDiff", js)
+        self.assertIn("deleteHeadingSection", js)
+
+        node = shutil.which("node")
+        if node:
+            subprocess.run([node, "--check", str(web_dir / "editor.js")], check=True)
+            # Run behavioral verification of pure JS helpers inside Node.js
+            harness = r"""
+const fs = require('fs');
+const vm = require('vm');
+const noop = () => {};
+const makeEl = () => ({
+  addEventListener: noop,
+  classList: { add: noop, remove: noop, toggle: noop, contains: () => true },
+  dataset: {},
+  style: { setProperty: noop, removeProperty: noop },
+  setAttribute: noop,
+  removeAttribute: noop,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  children: [],
+  value: '',
+  innerHTML: '',
+});
+const sandbox = {
+  window: { addEventListener: noop, getSelection: () => null, getComputedStyle: () => ({ lineHeight: '24px', getPropertyValue: () => '' }) },
+  document: {
+    getElementById: () => makeEl(),
+    addEventListener: noop,
+    querySelector: () => null,
+    documentElement: makeEl(),
+    body: makeEl(),
+  },
+  Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+  requestAnimationFrame: (fn) => fn(),
+  cancelAnimationFrame: noop,
+  setTimeout: () => 0,
+  clearTimeout: noop,
+  Uint32Array,
+  Map, Set, RegExp, JSON, Math, Date, Number, String, Boolean, Array,
+};
+sandbox.window.document = sandbox.document;
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), sandbox);
+const api = sandbox.window.MidadEditor;
+
+// 1. Arabic & English slugify with deduplication
+const seen = new Map();
+const s1 = api.slugifyHeading('المقدمة الأولى', seen);
+const s2 = api.slugifyHeading('المقدمة الأولى', seen);
+const s3 = api.slugifyHeading('Hello, World!', seen);
+if (s1 !== 'المقدمة-الأولى' || s2 !== 'المقدمة-الأولى-1' || s3 !== 'hello-world') {
+  throw new Error(`Unexpected slugs: ${s1}, ${s2}, ${s3}`);
+}
+
+// 2. extractSourceHeadings skips frontmatter & fenced code blocks
+const sampleMd = [
+  '---',
+  'title: Test',
+  '---',
+  '# العنوان الرئيسي',
+  '```bash',
+  '# not a heading',
+  'echo hi',
+  '```',
+  '## القسم الفرعي',
+].join('\n');
+const headings = api.extractSourceHeadings(sampleMd);
+if (headings.length !== 2 || headings[0].text !== 'العنوان الرئيسي' || headings[1].line !== 8) {
+  throw new Error('extractSourceHeadings failed: ' + JSON.stringify(headings));
+}
+
+// 3. Auto-TOC Markdown generation
+const toc = api.buildTocMarkdown(headings);
+if (!toc.includes('<!-- TOC -->') || !toc.includes('- [العنوان الرئيسي](#العنوان-الرئيسي)') || !toc.includes('  - [القسم الفرعي](#القسم-الفرعي)')) {
+  throw new Error('buildTocMarkdown failed: ' + toc);
+}
+
+// 4. Line Diff engine
+const diff = api.computeLineDiff('سطر أول\nسطر قديم\nسطر أخير', 'سطر أول\nسطر معدّل\nسطر مضاف\nسطر أخير');
+if (diff.added !== 2 || diff.removed !== 1) {
+  throw new Error('computeLineDiff failed: ' + JSON.stringify(diff));
+}
+console.log('NODE_TESTS_PASSED');
+"""
+            res = subprocess.run(
+                [node, "-e", harness, str(web_dir / "editor.js")],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("NODE_TESTS_PASSED", res.stdout)
 
     def test_void_packaging_best_practices(self) -> None:
         tpl = (ROOT / "packaging" / "void" / "template").read_text(encoding="utf-8")

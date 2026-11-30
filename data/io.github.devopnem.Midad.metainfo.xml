@@ -26,6 +26,11 @@
   <url type="bugtracker">https://github.com/devopnem/midad/issues</url>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.6.0" date="2026-11-30">
+      <description>
+        <p>Active heading tracking in the outline sidebar on scroll and cursor movement, live Auto-TOC generator with Unicode/Arabic slugs, clean multi-format export (standalone HTML, PDF print prep, and rich-text clipboard preserving Arabic fonts and BiDi), and inline diff viewer with external disk modification guard.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-11-30">
       <description>
         <p>Bidirectional scroll sync in split view with a persisted header toggle, dedicated Arabic font stack with user-selectable Arabic font and correct per-block shaping, and fixes for rendering consecutive Markdown lists.</p>

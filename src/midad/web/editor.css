@@ -23,6 +23,14 @@
   --hl-add: #116329;
   --hl-del: #82071e;
 
+  /* Inline Diff colors (light) */
+  --diff-add: #1a7f37;
+  --diff-add-bg: rgba(26, 127, 55, 0.11);
+  --diff-mod: #bf8700;
+  --diff-mod-bg: rgba(191, 135, 0, 0.12);
+  --diff-del: #cf222e;
+  --diff-del-bg: rgba(207, 34, 46, 0.11);
+
   /* GitHub alerts */
   --al-note: #0969da;
   --al-tip: #1a7f37;
@@ -61,6 +69,14 @@ html.dark, body.dark {
   --hl-fn: #ffa657;
   --hl-add: #7ee787;
   --hl-del: #ffa198;
+
+  /* Inline Diff colors (dark) */
+  --diff-add: #3fb950;
+  --diff-add-bg: rgba(63, 185, 80, 0.16);
+  --diff-mod: #d29922;
+  --diff-mod-bg: rgba(210, 153, 34, 0.16);
+  --diff-del: #f85149;
+  --diff-del-bg: rgba(248, 81, 73, 0.16);
 
   --al-note: #58a6ff;
   --al-tip: #3fb950;
@@ -268,6 +284,31 @@ body[data-dir="ltr"] .markdown-body table {
   margin-top: 0;
 }
 
+/* Inline Diff Change Bars on WYSIWYG blocks */
+body.show-diff-markers .markdown-body > [data-diff="added"],
+body.show-diff-markers .markdown-body > [data-diff="modified"] {
+  position: relative;
+}
+
+body.show-diff-markers .markdown-body > [data-diff="added"]::before,
+body.show-diff-markers .markdown-body > [data-diff="modified"]::before {
+  content: "";
+  position: absolute;
+  inset-block: 2px;
+  inset-inline-start: -14px;
+  width: 3px;
+  border-radius: 3px;
+  pointer-events: none;
+}
+
+body.show-diff-markers .markdown-body > [data-diff="added"]::before {
+  background-color: var(--diff-add);
+}
+
+body.show-diff-markers .markdown-body > [data-diff="modified"]::before {
+  background-color: var(--diff-mod);
+}
+
 /* Headings */
 .markdown-body h1,
 .markdown-body h2,
@@ -314,6 +355,83 @@ body[data-dir="ltr"] .markdown-body table {
 @keyframes headingPulse {
   0% { background-color: var(--accent-soft); border-radius: 6px; }
   100% { background-color: transparent; }
+}
+
+/* Auto-TOC Block */
+.toc-block {
+  margin: 1.2em 0 1.4em;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background-color: var(--bg-surface);
+}
+
+.toc-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-ui);
+}
+
+.toc-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--fg-muted);
+  letter-spacing: 0.02em;
+}
+
+.toc-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.toc-btn {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--fg-muted);
+  border-radius: 6px;
+  font-family: var(--font-ui);
+  font-size: 11px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+
+.toc-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.toc-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.toc-item {
+  margin: 3px 0;
+  line-height: 1.55;
+  font-size: 0.94em;
+}
+
+.toc-item a {
+  color: var(--fg-text);
+  text-decoration: none;
+}
+
+.toc-item a:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.toc-empty {
+  color: var(--fg-muted);
+  font-size: 0.9em;
+  font-style: italic;
 }
 
 .markdown-body p {
@@ -730,6 +848,202 @@ mark.midad-find.active {
   color: var(--fg-muted);
 }
 
+/* Diff Drawer Modal */
+.diff-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 9800;
+  font-family: var(--font-ui);
+}
+
+.diff-card {
+  background: var(--bg-page);
+  color: var(--fg-text);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  width: min(860px, 94vw);
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.diff-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.diff-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.diff-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.diff-stats {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.diff-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-weight: 600;
+}
+
+.diff-badge-add {
+  background: var(--diff-add-bg);
+  color: var(--diff-add);
+}
+
+.diff-badge-del {
+  background: var(--diff-del-bg);
+  color: var(--diff-del);
+}
+
+.diff-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.diff-mode-tabs {
+  display: flex;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+.diff-tab {
+  background: transparent;
+  border: none;
+  color: var(--fg-muted);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+.diff-tab + .diff-tab {
+  border-inline-start: 1px solid var(--border);
+}
+
+.diff-tab.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.diff-close-btn {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--fg-muted);
+  border-radius: 7px;
+  width: 28px;
+  height: 28px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.diff-close-btn:hover {
+  border-color: var(--accent);
+  color: var(--fg-text);
+}
+
+.diff-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 10px 0;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.diff-empty {
+  padding: 36px 20px;
+  text-align: center;
+  color: var(--fg-muted);
+  font-family: var(--font-ui);
+  font-size: 14px;
+}
+
+.diff-hunk {
+  padding: 4px 14px;
+  background: var(--bg-surface);
+  color: var(--fg-muted);
+  font-size: 11.5px;
+  border-block: 1px solid var(--border);
+  margin: 6px 0;
+  direction: ltr;
+  text-align: left;
+}
+
+.diff-row {
+  display: flex;
+  align-items: flex-start;
+  padding: 1px 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.diff-row-add {
+  background: var(--diff-add-bg);
+}
+
+.diff-row-del {
+  background: var(--diff-del-bg);
+}
+
+.diff-ln {
+  flex: 0 0 40px;
+  color: var(--fg-muted);
+  font-size: 11.5px;
+  user-select: none;
+  text-align: end;
+  padding-inline-end: 8px;
+  opacity: 0.75;
+}
+
+.diff-sign {
+  flex: 0 0 18px;
+  font-weight: 700;
+  user-select: none;
+  text-align: center;
+}
+
+.diff-row-add .diff-sign { color: var(--diff-add); }
+.diff-row-del .diff-sign { color: var(--diff-del); }
+
+.diff-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.diff-text[lang="ar"] {
+  font-family: var(--font-arabic);
+  font-size: 14px;
+}
+
 /* Inline Modal */
 .modal-backdrop {
   position: fixed;
@@ -815,12 +1129,16 @@ mark.midad-find.active {
     color: #111111 !important;
     font-size: 12pt;
     line-height: 1.65;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
   .pane-source,
   .code-toolbar,
   .table-toolbar,
   .frontmatter-header,
+  .toc-actions,
   .slash-menu,
+  .diff-backdrop,
   .modal-backdrop {
     display: none !important;
   }
@@ -834,11 +1152,31 @@ mark.midad-find.active {
     max-width: none;
     padding: 0;
   }
+  .markdown-body [dir="rtl"],
+  .markdown-body [lang="ar"],
+  body[data-dir="rtl"] .markdown-body {
+    font-family: var(--font-arabic) !important;
+    font-weight: var(--font-arabic-weight) !important;
+  }
+  body.show-diff-markers .markdown-body > [data-diff]::before {
+    display: none !important;
+  }
+  .markdown-body h1,
+  .markdown-body h2,
+  .markdown-body h3,
+  .markdown-body h4,
+  .markdown-body h5,
+  .markdown-body h6 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
   .code-block,
   blockquote,
   .gh-alert,
+  .toc-block,
   table {
     break-inside: avoid;
+    page-break-inside: avoid;
   }
   body.focus-mode .markdown-body > * {
     opacity: 1 !important;

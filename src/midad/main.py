@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sys
 from pathlib import Path
@@ -56,8 +57,13 @@ class EditorTab:
         self.is_modified = False
         self.view_mode = "wysiwyg"
         self.outline_items: list[dict[str, Any]] = []
+        self.active_heading_id: str = ""
         self.stats: dict[str, int] = {"words": 0, "chars": 0, "readingMinutes": 1}
         self.has_external_change = False
+        self.saved_content: str = ""
+        self.previous_content: str | None = None
+        self.disk_sha256: str = ""
+        self.external_disk_content: str | None = None
         self.page: Adw.TabPage | None = None
 
         self.editor = MarkdownWebView(
@@ -66,6 +72,7 @@ class EditorTab:
             on_toast=window.show_toast,
             on_meta=self._on_meta,
             on_find_result=self._on_find_result,
+            on_active_heading=self._on_active_heading,
             ui_lang=translator.lang,
             copied_toast=translator.t("copied_code"),
             enable_inspector=enable_inspector,
@@ -75,6 +82,7 @@ class EditorTab:
         self.editor.set_direction(config.direction)
         self.editor.set_focus_mode(config.focus_mode)
         self.editor.set_scroll_sync(config.scroll_sync)
+        self.editor.set_show_diff_markers(config.show_diff_markers)
         self.editor.set_arabic_font(config.arabic_font, config.arabic_font_weight)
 
     @property
@@ -125,11 +133,18 @@ class EditorTab:
     def _on_find_result(self, current: int, total: int) -> None:
         self._win.sync_find_from_tab(self, current, total)
 
+    def _on_active_heading(self, heading_id: str) -> None:
+        if heading_id != self.active_heading_id:
+            self.active_heading_id = heading_id
+            self._win.sync_active_heading_from_tab(self, scroll_sidebar=True)
+
     def watch_file(self) -> None:
         if self.file_monitor is not None:
             self.file_monitor.cancel()
             self.file_monitor = None
         self.has_external_change = False
+        self.external_disk_content = None
+        self.editor.set_external_disk_content(None)
 
         if self.current_file is None:
             self._win.sync_from_active_tab(self)
@@ -142,6 +157,30 @@ class EditorTab:
             self.file_monitor = None
         self._win.sync_from_active_tab(self)
 
+    def check_external_change(self) -> bool:
+        if self.current_file is None or not self.disk_sha256:
+            return False
+        try:
+            ok, contents, _etag = self.current_file.load_contents(None)
+        except GLib.Error:
+            return False
+        if not ok:
+            return False
+        digest = hashlib.sha256(contents).hexdigest()
+        if digest != self.disk_sha256:
+            self.external_disk_content = contents.decode("utf-8", errors="replace")
+            self.editor.set_external_disk_content(self.external_disk_content)
+            if not self.has_external_change:
+                self.has_external_change = True
+            self._win.sync_from_active_tab(self)
+            return True
+        if self.has_external_change:
+            self.has_external_change = False
+            self.external_disk_content = None
+            self.editor.set_external_disk_content(None)
+            self._win.sync_from_active_tab(self)
+        return False
+
     def _on_file_changed(
         self,
         _monitor: Gio.FileMonitor,
@@ -152,13 +191,14 @@ class EditorTab:
         if event_type not in (
             Gio.FileMonitorEvent.CHANGES_DONE_HINT,
             Gio.FileMonitorEvent.CHANGED,
+            Gio.FileMonitorEvent.CREATED,
+            Gio.FileMonitorEvent.MOVED_IN,
         ):
             return
         if self.ignore_next_monitor_event:
             self.ignore_next_monitor_event = False
             return
-        self.has_external_change = True
-        self._win.sync_from_active_tab(self)
+        self.check_external_change()
 
     def load_gfile(self, gfile: Gio.File) -> bool:
         try:
@@ -171,10 +211,18 @@ class EditorTab:
             return False
 
         text = contents.decode("utf-8", errors="replace")
+        if self.current_file is not None and self.saved_content and self.saved_content != text:
+            self.previous_content = self.saved_content
+            self.editor.set_previous_version(self.previous_content)
         self.current_file = gfile
+        self.saved_content = text
+        self.disk_sha256 = hashlib.sha256(contents).hexdigest()
+        self.external_disk_content = None
         parent = gfile.get_parent()
         if parent is not None:
             self.editor.set_base_href(parent.get_uri())
+        self.editor.set_saved_baseline(text)
+        self.editor.set_external_disk_content(None)
         self.editor.set_markdown(text)
         self.is_modified = False
         self.has_external_change = False
@@ -240,13 +288,10 @@ class MidadWindow(Adw.ApplicationWindow):
         self._tab_bar.set_end_action_widget(new_tab_btn)
         toolbar_view.add_top_bar(self._tab_bar)
 
-        self._change_banner = Adw.Banner(
-            title=self._tr.t("external_change"),
-            button_label=self._tr.t("reload"),
-            revealed=False,
-        )
-        self._change_banner.connect("button-clicked", self._on_reload_from_disk)
-        toolbar_view.add_top_bar(self._change_banner)
+        self._outline_rows_by_id: dict[str, Gtk.ListBoxRow] = {}
+        self._install_window_css()
+        self._change_revealer = self._build_external_change_bar()
+        toolbar_view.add_top_bar(self._change_revealer)
 
         self._search_bar = self._build_search_bar()
         toolbar_view.add_top_bar(self._search_bar)
@@ -267,6 +312,7 @@ class MidadWindow(Adw.ApplicationWindow):
         self.add_controller(drop_target)
 
         self.connect("close-request", self._on_close_request)
+        self.connect("notify::is-active", self._on_window_active_changed)
         self._apply_theme_to_adw(config.theme)
         self._refresh_recent_menu()
 
@@ -389,7 +435,10 @@ class MidadWindow(Adw.ApplicationWindow):
         self._title_widget.set_subtitle(path_str)
         self.set_title(f"{prefix}{name} — {self._tr.t('app_name')}")
 
-        self._change_banner.set_revealed(tab.has_external_change)
+        if tab.has_external_change:
+            msg_key = "external_change_dirty" if tab.is_modified else "external_change"
+            self._change_label.set_label(self._tr.t(msg_key))
+        self._change_revealer.set_reveal_child(tab.has_external_change)
 
         self._syncing_toggle = True
         self._source_btn.set_active(tab.view_mode == "source")
@@ -423,10 +472,12 @@ class MidadWindow(Adw.ApplicationWindow):
             if row is None:
                 break
             self._outline_list.remove(row)
+        self._outline_rows_by_id.clear()
 
         for idx, item in enumerate(tab.outline_items):
             level = max(1, min(6, int(item.get("level", 1))))
             text = str(item.get("text", "")).strip()
+            heading_id = str(item.get("id", ""))
             lbl = Gtk.Label(label=text, xalign=0)
             lbl.set_ellipsize(3)
             lbl.set_margin_start((level - 1) * 12 + 8)
@@ -441,7 +492,65 @@ class MidadWindow(Adw.ApplicationWindow):
             row = Gtk.ListBoxRow()
             row.set_child(lbl)
             row.outline_index = idx  # type: ignore[attr-defined]
+            row.outline_id = heading_id  # type: ignore[attr-defined]
+            if heading_id:
+                self._outline_rows_by_id[heading_id] = row
             self._outline_list.append(row)
+
+        self.sync_active_heading_from_tab(tab, scroll_sidebar=False)
+
+    def sync_active_heading_from_tab(
+        self, tab: EditorTab, scroll_sidebar: bool = True
+    ) -> None:
+        if tab is not self.active_tab():
+            return
+        target_id = tab.active_heading_id
+        active_row = self._outline_rows_by_id.get(target_id) if target_id else None
+
+        child = self._outline_list.get_first_child()
+        while child is not None:
+            if child is active_row:
+                child.add_css_class("outline-active-row")
+            else:
+                child.remove_css_class("outline-active-row")
+            child = child.get_next_sibling()
+
+        if active_row is None:
+            self._outline_list.unselect_all()
+            return
+
+        if self._outline_list.get_selected_row() is not active_row:
+            self._outline_list.select_row(active_row)
+
+        if scroll_sidebar:
+            GLib.idle_add(self._scroll_outline_row_into_view, active_row)
+
+    def _scroll_outline_row_into_view(self, row: Gtk.ListBoxRow) -> bool:
+        if row.get_parent() is not self._outline_list:
+            return False
+        ok, bounds = row.compute_bounds(self._outline_list)
+        if not ok:
+            return False
+        vadj = self._outline_scrolled.get_vadjustment()
+        if vadj is None:
+            return False
+        row_top = bounds.origin.y
+        row_bottom = row_top + bounds.size.height
+        page_size = vadj.get_page_size()
+        view_top = vadj.get_value()
+        view_bottom = view_top + page_size
+        if page_size <= 0:
+            return False
+        if row_top < view_top + 8 or row_bottom > view_bottom - 8:
+            target = max(
+                vadj.get_lower(),
+                min(
+                    vadj.get_upper() - page_size,
+                    row_top - (page_size - bounds.size.height) / 2.0,
+                ),
+            )
+            vadj.set_value(target)
+        return False
 
     def sync_find_from_tab(self, tab: EditorTab, current: int, total: int) -> None:
         if tab is self.active_tab():
@@ -449,21 +558,90 @@ class MidadWindow(Adw.ApplicationWindow):
 
     # --- UI Builders ---
 
+    def _install_window_css(self) -> None:
+        css = b'''
+        .outline-active-row {
+            font-weight: 700;
+            color: @accent_color;
+        }
+        .external-change-bar {
+            background-color: alpha(@warning_bg_color, 0.22);
+            border-bottom: 1px solid alpha(@warning_bg_color, 0.45);
+            padding: 6px 12px;
+        }
+        '''
+        provider = Gtk.CssProvider()
+        provider.load_from_data(css)
+        display = Gdk.Display.get_default()
+        if display is not None:
+            Gtk.StyleContext.add_provider_for_display(
+                display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            )
+
+    def _build_external_change_bar(self) -> Gtk.Revealer:
+        t = self._tr.t
+        revealer = Gtk.Revealer()
+        revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
+        revealer.set_reveal_child(False)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        box.add_css_class("external-change-bar")
+
+        icon = Gtk.Image.new_from_icon_name("dialog-warning-symbolic")
+        box.append(icon)
+
+        self._change_label = Gtk.Label(label=t("external_change"), xalign=0)
+        self._change_label.set_hexpand(True)
+        self._change_label.set_wrap(True)
+        box.append(self._change_label)
+
+        compare_btn = Gtk.Button(label=t("compare_disk"))
+        compare_btn.add_css_class("flat")
+        compare_btn.connect("clicked", self._on_compare_external_disk)
+        box.append(compare_btn)
+
+        reload_btn = Gtk.Button(label=t("reload"))
+        reload_btn.add_css_class("suggested-action")
+        reload_btn.connect("clicked", self._on_reload_from_disk)
+        box.append(reload_btn)
+
+        dismiss_btn = Gtk.Button(label=t("dismiss"))
+        dismiss_btn.add_css_class("flat")
+        dismiss_btn.connect("clicked", self._on_dismiss_external_change)
+        box.append(dismiss_btn)
+
+        revealer.set_child(box)
+        return revealer
+
     def _build_outline_sidebar(self) -> Gtk.Widget:
         sidebar_view = Adw.ToolbarView()
         bar = Adw.HeaderBar()
         bar.set_show_end_title_buttons(False)
         bar.set_show_start_title_buttons(False)
         bar.set_title_widget(Adw.WindowTitle(title=self._tr.t("outline"), subtitle=""))
+
+        toc_btn = Gtk.Button(
+            icon_name="view-list-ordered-symbolic",
+            tooltip_text=self._tr.t("insert_toc_tip"),
+        )
+        toc_btn.set_action_name("win.insert-toc")
+        bar.pack_end(toc_btn)
         sidebar_view.add_top_bar(bar)
 
         scrolled = Gtk.ScrolledWindow()
         scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self._outline_scrolled = scrolled
 
         self._outline_list = Gtk.ListBox()
         self._outline_list.add_css_class("navigation-sidebar")
-        self._outline_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self._outline_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
         self._outline_list.connect("row-activated", self._on_outline_row_activated)
+
+        right_click = Gtk.GestureClick.new()
+        right_click.set_button(3)
+        right_click.connect("pressed", self._on_outline_right_click)
+        self._outline_list.add_controller(right_click)
+        self._context_outline_index: int = -1
 
         placeholder = Gtk.Label(label=self._tr.t("no_headings"))
         placeholder.add_css_class("dim-label")
@@ -537,6 +715,13 @@ class MidadWindow(Adw.ApplicationWindow):
 
         header.pack_start(fmt_box)
 
+        diff_btn = Gtk.Button(
+            icon_name="document-revert-symbolic",
+            tooltip_text=t("diff_tip"),
+        )
+        diff_btn.set_action_name("win.toggle-diff")
+        header.pack_end(diff_btn)
+
         find_btn = Gtk.Button(
             icon_name="edit-find-symbolic",
             tooltip_text=t("find_tip"),
@@ -583,6 +768,9 @@ class MidadWindow(Adw.ApplicationWindow):
         self._recent_menu = Gio.Menu()
         file_sec.append_submenu(t("open_recent"), self._recent_menu)
         file_sec.append(t("save_as"), "win.save-as")
+        file_sec.append(t("insert_toc"), "win.insert-toc")
+        file_sec.append(t("show_diff"), "win.toggle-diff")
+        file_sec.append(t("copy_rich_text"), "win.copy-rich-text")
         file_sec.append(t("copy_html"), "win.copy-html")
         file_sec.append(t("export_html"), "win.export-html")
         file_sec.append(t("print_pdf"), "win.print")
@@ -591,6 +779,7 @@ class MidadWindow(Adw.ApplicationWindow):
         view_sec = Gio.Menu()
         view_sec.append(t("focus_mode"), "win.toggle-focus")
         view_sec.append(t("status_bar"), "win.toggle-statusbar")
+        view_sec.append(t("diff_markers"), "win.toggle-diff-markers")
         view_sec.append(t("zoom_in"), "win.zoom-in")
         view_sec.append(t("zoom_out"), "win.zoom-out")
         view_sec.append(t("zoom_reset"), "win.zoom-reset")
@@ -765,6 +954,49 @@ class MidadWindow(Adw.ApplicationWindow):
             item = tab.outline_items[idx]
             tab.editor.scroll_to_heading(str(item.get("id", "")), item.get("line"))
 
+    def _on_outline_right_click(
+        self, gesture: Gtk.GestureClick, _n_press: int, x: float, y: float
+    ) -> None:
+        row = self._outline_list.get_row_at_y(int(y))
+        if row is None:
+            return
+        idx = getattr(row, "outline_index", -1)
+        tab = self.active_tab()
+        if tab is None or not (0 <= idx < len(tab.outline_items)):
+            return
+
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        self._context_outline_index = idx
+
+        menu = Gio.Menu()
+        menu.append(self._tr.t("delete_section"), "win.delete-outline-section")
+
+        popover = Gtk.PopoverMenu.new_from_model(menu)
+        popover.set_parent(self._outline_list)
+        popover.set_has_arrow(True)
+        rect = Gdk.Rectangle()
+        rect.x = int(x)
+        rect.y = int(y)
+        rect.width = 1
+        rect.height = 1
+        popover.set_pointing_to(rect)
+        popover.connect(
+            "closed", lambda pop: GLib.idle_add(lambda: pop.unparent() or False)
+        )
+        popover.popup()
+
+    def delete_outline_section(self) -> None:
+        tab = self.active_tab()
+        idx = self._context_outline_index
+        self._context_outline_index = -1
+        if tab is None or not (0 <= idx < len(tab.outline_items)):
+            return
+        item = tab.outline_items[idx]
+        title = str(item.get("text", "")).strip()
+        tab.editor.delete_heading_section(str(item.get("id", "")), item.get("line"))
+        if title:
+            self.show_toast(self._tr.t("deleted_section", title=title))
+
     def open_find(self, focus_replace: bool = False) -> None:
         self._search_bar.set_search_mode(True)
         if focus_replace:
@@ -909,13 +1141,82 @@ class MidadWindow(Adw.ApplicationWindow):
         toast.set_timeout(2)
         self._toast_overlay.add_toast(toast)
 
-    def _on_reload_from_disk(self, _banner: Adw.Banner) -> None:
+    def _on_window_active_changed(self, _win: Gtk.Window, _pspec: object) -> None:
+        if self.get_property("is-active"):
+            tab = self.active_tab()
+            if tab is not None:
+                tab.check_external_change()
+
+    def _on_compare_external_disk(self, *_args: object) -> None:
         tab = self.active_tab()
-        if tab is not None and tab.current_file is not None:
+        if tab is not None:
+            tab.check_external_change()
+            tab.editor.open_diff_drawer("disk")
+
+    def _on_dismiss_external_change(self, *_args: object) -> None:
+        tab = self.active_tab()
+        if tab is not None:
             tab.has_external_change = False
-            self._change_banner.set_revealed(False)
-            if tab.load_gfile(tab.current_file):
+            self._change_revealer.set_reveal_child(False)
+
+    def _on_reload_from_disk(self, *_args: object) -> None:
+        tab = self.active_tab()
+        if tab is None or tab.current_file is None:
+            return
+
+        def _do_reload() -> None:
+            tab.has_external_change = False
+            self._change_revealer.set_reveal_child(False)
+            if tab.current_file is not None and tab.load_gfile(tab.current_file):
                 self.show_toast(self._tr.t("reloaded"))
+
+        if not tab.is_modified:
+            _do_reload()
+            return
+
+        t = self._tr.t
+        dialog = Adw.AlertDialog(
+            heading=t("reload_confirm_heading"),
+            body=f"{tab.display_name()} — {t('reload_confirm_body')}",
+        )
+        dialog.add_response("cancel", t("cancel"))
+        dialog.add_response("compare", t("compare_disk"))
+        dialog.add_response("reload", t("reload"))
+        dialog.set_response_appearance("reload", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_default_response("cancel")
+        dialog.set_close_response("cancel")
+
+        def _on_response(dlg: Adw.AlertDialog, res: object) -> None:
+            choice = dlg.choose_finish(res)
+            if choice == "reload":
+                _do_reload()
+            elif choice == "compare":
+                tab.editor.open_diff_drawer("disk")
+
+        dialog.choose(self, None, _on_response)
+
+    def insert_or_update_toc(self) -> None:
+        tab = self.active_tab()
+        if tab is not None:
+            tab.editor.insert_or_update_toc()
+
+    def toggle_diff_drawer(self) -> None:
+        tab = self.active_tab()
+        if tab is None:
+            return
+        mode = "disk" if tab.has_external_change else "saved"
+        tab.editor.toggle_diff_drawer(mode)
+
+    def toggle_diff_markers(self) -> None:
+        self._config.show_diff_markers = not self._config.show_diff_markers
+        self._config.save()
+        for tab in self.all_tabs():
+            tab.editor.set_show_diff_markers(self._config.show_diff_markers)
+        self.show_toast(
+            self._tr.t(
+                "diff_markers_on" if self._config.show_diff_markers else "diff_markers_off"
+            )
+        )
 
     def _on_files_drop(
         self, _target: Gtk.DropTarget, value: object, _x: float, _y: float
@@ -975,12 +1276,41 @@ class MidadWindow(Adw.ApplicationWindow):
         self,
         tab: EditorTab | None = None,
         after_save: Callable[[], None] | None = None,
+        force_overwrite: bool = False,
     ) -> None:
         target = tab or self.active_tab()
         if target is None:
             return
         if target.current_file is None:
             self.save_file_as(tab=target, after_save=after_save)
+            return
+        if not force_overwrite:
+            target.check_external_change()
+        if target.has_external_change and not force_overwrite:
+            t = self._tr.t
+            dialog = Adw.AlertDialog(
+                heading=t("overwrite_heading"),
+                body=f"{target.display_name()} — {t('overwrite_body')}",
+            )
+            dialog.add_response("cancel", t("cancel"))
+            dialog.add_response("compare", t("compare_disk"))
+            dialog.add_response("overwrite", t("overwrite"))
+            dialog.set_response_appearance(
+                "overwrite", Adw.ResponseAppearance.DESTRUCTIVE
+            )
+            dialog.set_default_response("cancel")
+            dialog.set_close_response("cancel")
+
+            def _on_response(dlg: Adw.AlertDialog, res: object) -> None:
+                choice = dlg.choose_finish(res)
+                if choice == "overwrite" and target.current_file is not None:
+                    self._write_tab_to_gfile(
+                        target, target.current_file, after_save=after_save
+                    )
+                elif choice == "compare":
+                    target.editor.open_diff_drawer("disk")
+
+            dialog.choose(self, None, _on_response)
             return
         self._write_tab_to_gfile(target, target.current_file, after_save=after_save)
 
@@ -1048,6 +1378,14 @@ class MidadWindow(Adw.ApplicationWindow):
             if path:
                 self._config.add_recent_file(path)
                 self._refresh_recent_menu()
+            if tab.saved_content and tab.saved_content != md_text:
+                tab.previous_content = tab.saved_content
+                tab.editor.set_previous_version(tab.previous_content)
+            tab.saved_content = md_text
+            tab.disk_sha256 = hashlib.sha256(data).hexdigest()
+            tab.external_disk_content = None
+            tab.editor.set_saved_baseline(md_text)
+            tab.editor.set_external_disk_content(None)
             tab.is_modified = False
             tab.update_page_metadata()
             tab.watch_file()
@@ -1057,6 +1395,16 @@ class MidadWindow(Adw.ApplicationWindow):
                 after_save()
 
         tab.editor.get_markdown(_on_markdown_ready)
+
+    def copy_rich_text(self) -> None:
+        tab = self.active_tab()
+        if tab is None:
+            return
+        tab.editor.get_rich_copy_payload(
+            lambda html, plain: tab.editor.copy_rich_to_clipboard(
+                html, plain, self._tr.t("copied_rich_text")
+            )
+        )
 
     def copy_as_html(self) -> None:
         tab = self.active_tab()
@@ -1205,7 +1553,12 @@ class MidadApplication(Adw.Application):
             ("open", win.open_file_dialog, ["<Primary>o"]),
             ("save", lambda: win.save_file(), ["<Primary>s"]),
             ("save-as", lambda: win.save_file_as(), ["<Primary><Shift>s"]),
+            ("copy-rich-text", win.copy_rich_text, ["<Primary><Shift>c"]),
             ("copy-html", win.copy_as_html, []),
+            ("insert-toc", win.insert_or_update_toc, ["<Primary><Shift>t"]),
+            ("delete-outline-section", win.delete_outline_section, []),
+            ("toggle-diff", win.toggle_diff_drawer, ["<Primary><Shift>d"]),
+            ("toggle-diff-markers", win.toggle_diff_markers, []),
             ("export-html", win.export_html_dialog, ["<Primary><Shift>e"]),
             ("print", win.print_document, ["<Primary>p"]),
             ("find", lambda: win.open_find(False), ["<Primary>f"]),

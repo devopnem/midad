@@ -9,6 +9,12 @@
   const modalBody = document.getElementById("modal-body");
   const modalCancel = document.getElementById("modal-cancel");
   const modalConfirm = document.getElementById("modal-confirm");
+  const diffDrawer = document.getElementById("diff-drawer");
+  const diffTitle = document.getElementById("diff-title");
+  const diffStats = document.getElementById("diff-stats");
+  const diffModeTabs = document.getElementById("diff-mode-tabs");
+  const diffBody = document.getElementById("diff-body");
+  const diffClose = document.getElementById("diff-close");
 
   // View mode: "wysiwyg" | "split" | "source"
   let viewMode = "wysiwyg";
@@ -17,11 +23,27 @@
   let metaTimer = null;
   let undoTimer = null;
   let splitSyncTimer = null;
+  let diffTimer = null;
   let scrollSyncEnabled = true;
   let scrollSyncOrigin = null;
   let scrollSyncReleaseTimer = null;
   let customArabicFont = "";
   let customArabicWeight = 0;
+
+  // Active Heading Tracking state
+  let activeHeadingId = "";
+  let headingScrollLockUntil = 0;
+  let activeHeadingRaf = null;
+
+  // Auto-TOC state
+  let lastTocSignature = "";
+
+  // Inline Diff & Baseline state
+  let savedBaseline = "";
+  let previousVersion = null;
+  let externalDiskContent = null;
+  let diffDrawerMode = "saved";
+  let showDiffMarkers = true;
 
   const undoStack = [];
   let undoIndex = -1;
@@ -60,10 +82,25 @@
       cancel: "Cancel",
       insert: "Insert",
       linkTip: "Ctrl+Click to open link",
+      tocTitle: "Table of Contents",
+      tocRefresh: "Update",
+      tocRemove: "Remove",
+      tocEmpty: "Add headings to populate the table of contents.",
+      tocUpdated: "Table of contents updated",
+      diffTitleSaved: "Unsaved Changes (vs. Last Save)",
+      diffTitlePrev: "Changes vs. Previous Version",
+      diffTitleDisk: "Current Buffer vs. External File on Disk",
+      diffTabSaved: "Last Save",
+      diffTabPrev: "Previous",
+      diffTabDisk: "Disk File",
+      diffNoChanges: "No differences found.",
+      diffNoPrev: "No previous saved version is available yet.",
+      diffNoDisk: "No external disk changes detected.",
       slash: [
         { cmd: "h1", label: "Heading 1", hint: "# " },
         { cmd: "h2", label: "Heading 2", hint: "## " },
         { cmd: "h3", label: "Heading 3", hint: "### " },
+        { cmd: "toc", label: "Table of Contents", hint: "[TOC]" },
         { cmd: "codeblock", label: "Code Block", hint: "```" },
         { cmd: "table", label: "Table", hint: "| |" },
         { cmd: "checklist", label: "Task List", hint: "- [ ]" },
@@ -94,10 +131,25 @@
       cancel: "إلغاء",
       insert: "إدراج",
       linkTip: "Ctrl+Click لفتح الرابط",
+      tocTitle: "جدول المحتويات",
+      tocRefresh: "تحديث",
+      tocRemove: "حذف",
+      tocEmpty: "أضف عناوين لتعبئة جدول المحتويات.",
+      tocUpdated: "تم تحديث جدول المحتويات",
+      diffTitleSaved: "التعديلات غير المحفوظة (مقارنة بآخر حفظ)",
+      diffTitlePrev: "الفروقات مقارنة بالنسخة السابقة",
+      diffTitleDisk: "المحتوى الحالي مقارنة بالملف على القرص",
+      diffTabSaved: "آخر حفظ",
+      diffTabPrev: "النسخة السابقة",
+      diffTabDisk: "ملف القرص",
+      diffNoChanges: "لا توجد فروقات.",
+      diffNoPrev: "لا توجد نسخة سابقة محفوظة بعد.",
+      diffNoDisk: "لا توجد تعديلات خارجية على القرص.",
       slash: [
         { cmd: "h1", label: "عنوان رئيسي 1", hint: "# " },
         { cmd: "h2", label: "عنوان 2", hint: "## " },
         { cmd: "h3", label: "عنوان 3", hint: "### " },
+        { cmd: "toc", label: "جدول المحتويات (TOC)", hint: "[TOC]" },
         { cmd: "codeblock", label: "كتلة كود برمجي", hint: "```" },
         { cmd: "table", label: "جدول", hint: "| |" },
         { cmd: "checklist", label: "قائمة مهام", hint: "- [ ]" },
@@ -484,8 +536,196 @@
     return { html: htmlParts.join(""), nextIdx: i };
   }
 
+
+  // --- Unicode/Arabic-safe Heading Slugifier & Auto-TOC Generator ---
+  function stripMarkdownInline(raw) {
+    return String(raw || "")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/[*_~`]/g, "")
+      .replace(/==/g, "")
+      .trim();
+  }
+
+  function slugifyHeading(text, seenMap) {
+    const clean = stripMarkdownInline(text)
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\p{M}\s-]/gu, "")
+      .trim()
+      .replace(/\s+/g, "-")
+      .replace(/-+/g, "-") || "section";
+    if (!seenMap) return clean;
+    const count = seenMap.get(clean) || 0;
+    seenMap.set(clean, count + 1);
+    return count === 0 ? clean : `${clean}-${count}`;
+  }
+
+  function extractSourceHeadings(mdText) {
+    const lines = String(mdText || "").replace(/\r\n/g, "\n").split("\n");
+    const headings = [];
+    const seen = new Map();
+    let i = 0;
+
+    // Skip YAML frontmatter
+    if (lines.length >= 3 && lines[0].trim() === "---") {
+      for (let j = 1; j < lines.length; j++) {
+        if (lines[j].trim() === "---" || lines[j].trim() === "...") {
+          i = j + 1;
+          break;
+        }
+      }
+    }
+
+    let inFence = false;
+    let fenceChar = "";
+    let fenceLen = 0;
+
+    for (; i < lines.length; i++) {
+      const line = lines[i];
+      if (!inFence) {
+        const fm = line.match(/^(`{3,}|~{3,})/);
+        if (fm) {
+          inFence = true;
+          fenceChar = fm[1][0];
+          fenceLen = fm[1].length;
+          continue;
+        }
+      } else {
+        const closeRe = new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`);
+        if (closeRe.test(line)) {
+          inFence = false;
+        }
+        continue;
+      }
+
+      const hm = line.match(/^(#{1,6})\s+(.+)$/);
+      if (hm) {
+        const text = stripMarkdownInline(hm[2]);
+        if (text) {
+          headings.push({
+            line: i,
+            ordinal: headings.length,
+            level: hm[1].length,
+            text,
+            slug: slugifyHeading(text, seen),
+          });
+        }
+      }
+    }
+    return headings;
+  }
+
+  function buildTocLines(headings) {
+    if (!headings || headings.length === 0) return [];
+    const minLevel = Math.min(...headings.map((h) => h.level));
+    return headings.map((h) => {
+      const indent = "  ".repeat(Math.max(0, h.level - minLevel));
+      return `${indent}- [${h.text}](#${h.slug})`;
+    });
+  }
+
+  function buildTocMarkdown(headings) {
+    const body = buildTocLines(headings).join("\n");
+    return body ? `<!-- TOC -->\n${body}\n<!-- /TOC -->` : `<!-- TOC -->\n<!-- /TOC -->`;
+  }
+
+  function renderTocItemsHtml(headings) {
+    if (!headings || headings.length === 0) {
+      return `<div class="toc-empty">${escapeHtml(tr("tocEmpty"))}</div>`;
+    }
+    const minLevel = Math.min(...headings.map((h) => h.level));
+    const items = headings
+      .map((h) => {
+        const depth = Math.max(0, h.level - minLevel);
+        const pad = depth * 16;
+        return (
+          `<li class="toc-item" style="padding-inline-start: ${pad}px" ${dirLangAttrs(h.text)}>` +
+          `<a href="#${escapeHtml(h.slug)}" data-toc-slug="${escapeHtml(h.slug)}">${escapeHtml(h.text)}</a>` +
+          `</li>`
+        );
+      })
+      .join("");
+    return `<ul class="toc-list">${items}</ul>`;
+  }
+
+  function createTocBlockHtml(headings) {
+    const sample = (headings || []).map((h) => h.text).join(" ") || tr("tocTitle");
+    const dir = detectDir(sample);
+    return (
+      `<nav class="toc-block" data-auto-toc="true" contenteditable="false" ${dirLangAttrs(sample, dir)}>` +
+      `<div class="toc-header">` +
+      `<span class="toc-title">${escapeHtml(tr("tocTitle"))}</span>` +
+      `<div class="toc-actions">` +
+      `<button type="button" class="toc-btn toc-refresh-btn">${escapeHtml(tr("tocRefresh"))}</button>` +
+      `<button type="button" class="toc-btn toc-remove-btn">${escapeHtml(tr("tocRemove"))}</button>` +
+      `</div>` +
+      `</div>` +
+      `<div class="toc-content">${renderTocItemsHtml(headings)}</div>` +
+      `</nav>`
+    );
+  }
+
+  function collectDomHeadings(rootEl) {
+    const seen = new Map();
+    const list = [];
+    rootEl.querySelectorAll("h1, h2, h3, h4, h5, h6").forEach((h, idx) => {
+      const text = (h.textContent || "").trim();
+      const id = `midad-h-${idx}`;
+      h.dataset.headingId = id;
+      const slug = slugifyHeading(text || `section-${idx + 1}`, seen);
+      h.id = slug;
+      if (text) {
+        list.push({ id, slug, level: Number(h.tagName[1]), text, el: h });
+      }
+    });
+    return list;
+  }
+
+  function syncAutoTocIfPresent(domHeadings) {
+    if (viewMode !== "source") {
+      const tocBlocks = editor.querySelectorAll('.toc-block[data-auto-toc="true"]');
+      if (tocBlocks.length === 0) return;
+      const headings = domHeadings || collectDomHeadings(editor);
+      const sig = headings.map((h) => `${h.level}:${h.slug}:${h.text}`).join("|");
+      if (sig === lastTocSignature) return;
+      lastTocSignature = sig;
+      const listHtml = renderTocItemsHtml(headings);
+      const sample = headings.map((h) => h.text).join(" ") || tr("tocTitle");
+      const dir = detectDir(sample);
+      tocBlocks.forEach((nav) => {
+        nav.setAttribute("dir", dir);
+        if (dir === "rtl" && hasArabic(sample)) nav.setAttribute("lang", "ar");
+        else nav.removeAttribute("lang");
+        const content = nav.querySelector(".toc-content");
+        if (content) content.innerHTML = listHtml;
+      });
+    }
+
+    if (viewMode === "source" || viewMode === "split") {
+      const val = sourceArea.value;
+      const tocRe = /<!--\s*TOC\s*-->[\s\S]*?<!--\s*\/TOC\s*-->/;
+      if (!tocRe.test(val)) return;
+      const headings = extractSourceHeadings(val);
+      const nextBlock = buildTocMarkdown(headings);
+      const currentMatch = val.match(tocRe);
+      if (currentMatch && currentMatch[0] !== nextBlock) {
+        const start = sourceArea.selectionStart;
+        const end = sourceArea.selectionEnd;
+        const matchIdx = currentMatch.index || 0;
+        const delta = nextBlock.length - currentMatch[0].length;
+        sourceArea.value = val.replace(tocRe, nextBlock);
+        const newStart = start > matchIdx + currentMatch[0].length ? Math.max(0, start + delta) : start;
+        const newEnd = end > matchIdx + currentMatch[0].length ? Math.max(0, end + delta) : end;
+        sourceArea.setSelectionRange(newStart, newEnd);
+      }
+    }
+  }
+
   function markdownToHtml(md) {
     const lines = (md || "").replace(/\r\n/g, "\n").split("\n");
+    const docHeadings = extractSourceHeadings(md || "");
+    const slugSeen = new Map();
     const out = [];
     let i = 0;
 
@@ -525,12 +765,29 @@
         continue;
       }
 
+      // Auto-TOC markers: <!-- TOC --> ... <!-- /TOC --> or [TOC]
+      if (/^<!--\s*TOC\s*-->$/i.test(line.trim())) {
+        i++;
+        while (i < lines.length && !/^<!--\s*\/TOC\s*-->$/i.test(lines[i].trim())) {
+          i++;
+        }
+        if (i < lines.length) i++;
+        out.push(createTocBlockHtml(docHeadings));
+        continue;
+      }
+      if (/^\[TOC\]$/i.test(line.trim())) {
+        out.push(createTocBlockHtml(docHeadings));
+        i++;
+        continue;
+      }
+
       // Headings
       const headingMatch = line.match(/^(#{1,6})\s+(.*)$/);
       if (headingMatch) {
         const lvl = headingMatch[1].length;
         const text = headingMatch[2];
-        out.push(`<h${lvl} ${dirLangAttrs(text)}>${parseInline(text)}</h${lvl}>`);
+        const slug = slugifyHeading(text, slugSeen);
+        out.push(`<h${lvl} id="${escapeHtml(slug)}" ${dirLangAttrs(text)}>${parseInline(text)}</h${lvl}>`);
         i++;
         continue;
       }
@@ -721,6 +978,9 @@
       if (el.classList.contains("frontmatter-block")) {
         const yaml = (el.querySelector(".frontmatter-text")?.value || "").replace(/\n$/, "");
         blocks.push(`---\n${yaml}\n---`);
+      } else if (el.classList.contains("toc-block")) {
+        const liveHeadings = collectDomHeadings(root);
+        blocks.push(buildTocMarkdown(liveHeadings));
       } else if (/^H[1-6]$/.test(tag)) {
         const lvl = Number(tag[1]);
         const txt = serializeInline(el).replace(/\n+/g, " ").trim();
@@ -890,7 +1150,7 @@
     }
   }
 
-  // --- Outline & Stats ---
+  // --- Outline, Stats, Active Heading Tracking & Inline Diff ---
   function collectMeta() {
     const md = viewMode === "source" || viewMode === "split"
       ? sourceArea.value
@@ -906,27 +1166,26 @@
 
     const outline = [];
     if (viewMode !== "source") {
-      const headings = editor.querySelectorAll("h1, h2, h3, h4, h5, h6");
-      headings.forEach((h, idx) => {
-        const id = `midad-h-${idx}`;
-        h.dataset.headingId = id;
-        const text = (h.textContent || "").trim();
-        if (text) {
-          outline.push({ id, level: Number(h.tagName[1]), text });
-        }
+      const domHeadings = collectDomHeadings(editor);
+      const srcHeadings = viewMode === "split" ? extractSourceHeadings(sourceArea.value) : [];
+      domHeadings.forEach((h, idx) => {
+        const item = { id: h.id, slug: h.slug, level: h.level, text: h.text };
+        if (srcHeadings[idx]) item.line = srcHeadings[idx].line;
+        outline.push(item);
       });
+      syncAutoTocIfPresent(domHeadings);
     } else {
-      sourceArea.value.split("\n").forEach((l, idx) => {
-        const m = l.match(/^(#{1,6})\s+(.+)$/);
-        if (m) {
-          outline.push({
-            id: `src-line-${idx}`,
-            level: m[1].length,
-            text: m[2].trim(),
-            line: idx,
-          });
-        }
+      const srcHeadings = extractSourceHeadings(sourceArea.value);
+      srcHeadings.forEach((h) => {
+        outline.push({
+          id: `src-line-${h.line}`,
+          slug: h.slug,
+          level: h.level,
+          text: h.text,
+          line: h.line,
+        });
       });
+      syncAutoTocIfPresent();
     }
 
     return { outline, stats: { words, chars, lines, readingMinutes } };
@@ -937,8 +1196,366 @@
     metaTimer = setTimeout(() => {
       updateEmptyPlaceholder();
       postToHost({ type: "meta", ...collectMeta() });
+      scheduleActiveHeadingUpdate("cursor");
+      scheduleInlineDiffUpdate();
     }, 180);
   }
+
+  // --- Active Heading Tracking (Scroll + Cursor) ---
+  function emitActiveHeading(id) {
+    const next = id || "";
+    if (next === activeHeadingId) return;
+    activeHeadingId = next;
+    postToHost({ type: "activeHeading", id: activeHeadingId });
+  }
+
+  function computeActiveHeadingFromScroll() {
+    if (viewMode === "source") {
+      const headings = extractSourceHeadings(sourceArea.value);
+      if (headings.length === 0) return "";
+      const cs = window.getComputedStyle(sourceArea);
+      const lh = parseFloat(cs.lineHeight) || 25;
+      const topLine = Math.max(0, Math.floor(sourceArea.scrollTop / lh) + 1);
+      let active = headings[0];
+      for (const h of headings) {
+        if (h.line <= topLine) active = h;
+        else break;
+      }
+      return `src-line-${active.line}`;
+    }
+
+    const headings = Array.from(editor.querySelectorAll("h1, h2, h3, h4, h5, h6"));
+    if (headings.length === 0) return "";
+    const containerTop = viewMode === "split" ? wysiwygPane.getBoundingClientRect().top : 0;
+    const threshold = containerTop + 72;
+    let active = headings[0];
+    for (const h of headings) {
+      const top = h.getBoundingClientRect().top;
+      if (top <= threshold) {
+        active = h;
+      } else {
+        break;
+      }
+    }
+    return active.dataset.headingId || "";
+  }
+
+  function computeActiveHeadingFromCursor() {
+    if (viewMode === "source" || (viewMode === "split" && document.activeElement === sourceArea)) {
+      const headings = extractSourceHeadings(sourceArea.value);
+      if (headings.length === 0) return "";
+      const pos = sourceArea.selectionStart || 0;
+      const cursorLine = sourceArea.value.slice(0, pos).split("\n").length - 1;
+      let active = headings[0];
+      for (const h of headings) {
+        if (h.line <= cursorLine) active = h;
+        else break;
+      }
+      return viewMode === "source" ? `src-line-${active.line}` : `midad-h-${active.ordinal}`;
+    }
+
+    const block = getCurrentBlock();
+    if (!block) return computeActiveHeadingFromScroll();
+    let cur = block;
+    while (cur) {
+      if (/^H[1-6]$/.test(cur.tagName) && cur.dataset.headingId) {
+        return cur.dataset.headingId;
+      }
+      cur = cur.previousElementSibling;
+    }
+    const firstH = editor.querySelector("h1, h2, h3, h4, h5, h6");
+    return firstH?.dataset.headingId || "";
+  }
+
+  function scheduleActiveHeadingUpdate(source = "scroll") {
+    if (source === "scroll" && Date.now() < headingScrollLockUntil) return;
+    if (activeHeadingRaf) cancelAnimationFrame(activeHeadingRaf);
+    activeHeadingRaf = requestAnimationFrame(() => {
+      activeHeadingRaf = null;
+      const id =
+        source === "cursor"
+          ? computeActiveHeadingFromCursor()
+          : computeActiveHeadingFromScroll();
+      if (id) emitActiveHeading(id);
+    });
+  }
+
+  // --- Inline Diff Engine (LCS Line Diff + WYSIWYG Block Markers + Diff Drawer) ---
+  function computeLineDiff(oldText, newText) {
+    const a = String(oldText || "").replace(/\r\n/g, "\n").split("\n");
+    const b = String(newText || "").replace(/\r\n/g, "\n").split("\n");
+    if (a.length === 1 && a[0] === "" && b.length === 1 && b[0] === "") {
+      return { ops: [], added: 0, removed: 0 };
+    }
+
+    // Trim common prefix & suffix for O(changed) speed
+    let prefix = 0;
+    while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) {
+      prefix++;
+    }
+    let suffix = 0;
+    while (
+      suffix < a.length - prefix &&
+      suffix < b.length - prefix &&
+      a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+    ) {
+      suffix++;
+    }
+
+    const aMid = a.slice(prefix, a.length - suffix);
+    const bMid = b.slice(prefix, b.length - suffix);
+
+    const ops = [];
+    for (let i = 0; i < prefix; i++) {
+      ops.push({ type: "equal", oldLine: i + 1, newLine: i + 1, text: a[i] });
+    }
+
+    let added = 0;
+    let removed = 0;
+
+    // Fallback to simple block diff if middle section is huge (> 1200 lines)
+    if (aMid.length * bMid.length > 1440000) {
+      aMid.forEach((line, idx) => {
+        ops.push({ type: "del", oldLine: prefix + idx + 1, newLine: null, text: line });
+        removed++;
+      });
+      bMid.forEach((line, idx) => {
+        ops.push({ type: "add", oldLine: null, newLine: prefix + idx + 1, text: line });
+        added++;
+      });
+    } else {
+      const m = aMid.length;
+      const n = bMid.length;
+      const dp = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
+      for (let i = m - 1; i >= 0; i--) {
+        for (let j = n - 1; j >= 0; j--) {
+          if (aMid[i] === bMid[j]) dp[i][j] = dp[i + 1][j + 1] + 1;
+          else dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1];
+        }
+      }
+      let i = 0;
+      let j = 0;
+      while (i < m && j < n) {
+        if (aMid[i] === bMid[j]) {
+          ops.push({
+            type: "equal",
+            oldLine: prefix + i + 1,
+            newLine: prefix + j + 1,
+            text: aMid[i],
+          });
+          i++;
+          j++;
+        } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+          ops.push({ type: "del", oldLine: prefix + i + 1, newLine: null, text: aMid[i] });
+          removed++;
+          i++;
+        } else {
+          ops.push({ type: "add", oldLine: null, newLine: prefix + j + 1, text: bMid[j] });
+          added++;
+          j++;
+        }
+      }
+      while (i < m) {
+        ops.push({ type: "del", oldLine: prefix + i + 1, newLine: null, text: aMid[i] });
+        removed++;
+        i++;
+      }
+      while (j < n) {
+        ops.push({ type: "add", oldLine: null, newLine: prefix + j + 1, text: bMid[j] });
+        added++;
+        j++;
+      }
+    }
+
+    for (let k = 0; k < suffix; k++) {
+      const ai = a.length - suffix + k;
+      const bi = b.length - suffix + k;
+      ops.push({ type: "equal", oldLine: ai + 1, newLine: bi + 1, text: a[ai] });
+    }
+
+    return { ops, added, removed };
+  }
+
+  function serializeSingleBlock(el) {
+    const tmp = document.createElement("div");
+    tmp.appendChild(el.cloneNode(true));
+    return htmlToMarkdown(tmp).trim();
+  }
+
+  function updateInlineDiffMarkers() {
+    const children = Array.from(editor.children);
+    if (!showDiffMarkers || viewMode === "source") {
+      children.forEach((el) => el.removeAttribute("data-diff"));
+      return;
+    }
+    const baseBlocks = (savedBaseline || "")
+      .replace(/\r\n/g, "\n")
+      .split(/\n{2,}/)
+      .map((b) => b.trim())
+      .filter(Boolean);
+
+    if (baseBlocks.length === 0) {
+      children.forEach((el) => {
+        const txt = serializeSingleBlock(el);
+        if (txt) el.setAttribute("data-diff", "added");
+        else el.removeAttribute("data-diff");
+      });
+      return;
+    }
+
+    const baseSet = new Set(baseBlocks);
+    children.forEach((el, idx) => {
+      const cur = serializeSingleBlock(el);
+      if (!cur || baseSet.has(cur)) {
+        el.removeAttribute("data-diff");
+      } else if (idx < baseBlocks.length) {
+        el.setAttribute("data-diff", "modified");
+      } else {
+        el.setAttribute("data-diff", "added");
+      }
+    });
+  }
+
+  function scheduleInlineDiffUpdate() {
+    clearTimeout(diffTimer);
+    diffTimer = setTimeout(() => {
+      updateInlineDiffMarkers();
+      if (!diffDrawer.classList.contains("hidden")) {
+        renderDiffDrawer();
+      }
+    }, 260);
+  }
+
+  function updateDiffModeLabels() {
+    const tabs = diffModeTabs.querySelectorAll(".diff-tab");
+    tabs.forEach((btn) => {
+      const m = btn.dataset.diffMode;
+      if (m === "saved") btn.textContent = tr("diffTabSaved");
+      else if (m === "previous") {
+        btn.textContent = tr("diffTabPrev");
+        btn.classList.toggle("hidden", previousVersion === null);
+      } else if (m === "disk") {
+        btn.textContent = tr("diffTabDisk");
+        btn.classList.toggle("hidden", externalDiskContent === null);
+      }
+      btn.classList.toggle("active", m === diffDrawerMode);
+    });
+  }
+
+  function renderDiffDrawer() {
+    updateDiffModeLabels();
+    const currentMd =
+      viewMode === "source" || viewMode === "split"
+        ? sourceArea.value
+        : htmlToMarkdown(editor);
+
+    let leftText = savedBaseline;
+    let rightText = currentMd;
+    let emptyMsg = tr("diffNoChanges");
+
+    if (diffDrawerMode === "previous") {
+      diffTitle.textContent = tr("diffTitlePrev");
+      if (previousVersion === null) {
+        diffStats.innerHTML = "";
+        diffBody.innerHTML = `<div class="diff-empty">${escapeHtml(tr("diffNoPrev"))}</div>`;
+        return;
+      }
+      leftText = previousVersion;
+    } else if (diffDrawerMode === "disk") {
+      diffTitle.textContent = tr("diffTitleDisk");
+      if (externalDiskContent === null) {
+        diffStats.innerHTML = "";
+        diffBody.innerHTML = `<div class="diff-empty">${escapeHtml(tr("diffNoDisk"))}</div>`;
+        return;
+      }
+      leftText = currentMd;
+      rightText = externalDiskContent;
+    } else {
+      diffTitle.textContent = tr("diffTitleSaved");
+    }
+
+    const { ops, added, removed } = computeLineDiff(leftText, rightText);
+    if (added === 0 && removed === 0) {
+      diffStats.innerHTML = "";
+      diffBody.innerHTML = `<div class="diff-empty">${escapeHtml(emptyMsg)}</div>`;
+      return;
+    }
+
+    diffStats.innerHTML =
+      `<span class="diff-badge diff-badge-add">+${added}</span>` +
+      `<span class="diff-badge diff-badge-del">-${removed}</span>`;
+
+    // Build hunks with 3 lines of context around changes
+    const CONTEXT = 3;
+    const changedIdx = new Set();
+    ops.forEach((op, idx) => {
+      if (op.type !== "equal") {
+        for (let k = Math.max(0, idx - CONTEXT); k <= Math.min(ops.length - 1, idx + CONTEXT); k++) {
+          changedIdx.add(k);
+        }
+      }
+    });
+
+    const html = [];
+    let lastIncluded = -2;
+    ops.forEach((op, idx) => {
+      if (!changedIdx.has(idx)) return;
+      if (idx > lastIncluded + 1) {
+        const oLn = op.oldLine || 1;
+        const nLn = op.newLine || 1;
+        html.push(`<div class="diff-hunk">@@ -${oLn} +${nLn} @@</div>`);
+      }
+      lastIncluded = idx;
+      const cls =
+        op.type === "add"
+          ? "diff-row diff-row-add"
+          : op.type === "del"
+          ? "diff-row diff-row-del"
+          : "diff-row";
+      const sign = op.type === "add" ? "+" : op.type === "del" ? "-" : " ";
+      const ln = op.newLine != null ? op.newLine : op.oldLine != null ? op.oldLine : "";
+      const dirAttrs = dirLangAttrs(op.text);
+      html.push(
+        `<div class="${cls}">` +
+        `<span class="diff-ln">${ln}</span>` +
+        `<span class="diff-sign">${sign}</span>` +
+        `<span class="diff-text" ${dirAttrs}>${escapeHtml(op.text) || " "}</span>` +
+        `</div>`
+      );
+    });
+
+    diffBody.innerHTML = html.join("");
+  }
+
+  function openDiffDrawer(mode) {
+    if (mode && ["saved", "previous", "disk"].includes(mode)) {
+      diffDrawerMode = mode;
+    }
+    renderDiffDrawer();
+    diffDrawer.classList.remove("hidden");
+  }
+
+  function closeDiffDrawer() {
+    diffDrawer.classList.add("hidden");
+  }
+
+  diffClose.addEventListener("click", closeDiffDrawer);
+  diffDrawer.addEventListener("click", (e) => {
+    if (e.target === diffDrawer) closeDiffDrawer();
+  });
+  diffModeTabs.addEventListener("click", (e) => {
+    const btn = e.target.closest?.(".diff-tab");
+    if (btn && btn.dataset.diffMode) {
+      diffDrawerMode = btn.dataset.diffMode;
+      renderDiffDrawer();
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !diffDrawer.classList.contains("hidden")) {
+      e.preventDefault();
+      closeDiffDrawer();
+    }
+  });
 
   // --- Slash Command Palette ---
   function openSlashMenu(block) {
@@ -1697,17 +2314,49 @@
       return;
     }
 
+    const tocRefresh = e.target.closest?.(".toc-refresh-btn");
+    if (tocRefresh) {
+      lastTocSignature = "";
+      syncAutoTocIfPresent();
+      postToHost({ type: "toast", text: tr("tocUpdated") });
+      return;
+    }
+
+    const tocRemove = e.target.closest?.(".toc-remove-btn");
+    if (tocRemove) {
+      pushUndoSnapshot(true);
+      tocRemove.closest(".toc-block")?.remove();
+      markDirty();
+      return;
+    }
+
     const link = e.target.closest?.("a");
     if (link) {
       e.preventDefault();
+      const href = link.getAttribute("href") || "";
+      if (href.startsWith("#")) {
+        const targetSlug = href.slice(1);
+        const targetHeading = document.getElementById(targetSlug);
+        if (targetHeading) {
+          headingScrollLockUntil = Date.now() + 500;
+          targetHeading.scrollIntoView({ behavior: "smooth", block: "start" });
+          targetHeading.classList.remove("heading-flash");
+          void targetHeading.offsetWidth;
+          targetHeading.classList.add("heading-flash");
+          if (targetHeading.dataset.headingId) {
+            emitActiveHeading(targetHeading.dataset.headingId);
+          }
+        }
+        return;
+      }
       if (e.ctrlKey || e.metaKey) {
-        const href = link.getAttribute("href");
         if (href) postToHost({ type: "openLink", url: href });
       }
       return;
     }
 
     updateFocusBlock();
+    scheduleActiveHeadingUpdate("cursor");
   });
 
   editor.addEventListener("change", (e) => {
@@ -1756,7 +2405,28 @@
 
   document.addEventListener("selectionchange", () => {
     if (viewMode !== "source") updateFocusBlock();
+    scheduleActiveHeadingUpdate("cursor");
   });
+
+  editor.addEventListener("keyup", () => {
+    scheduleActiveHeadingUpdate("cursor");
+  });
+
+  sourceArea.addEventListener("keyup", () => {
+    scheduleActiveHeadingUpdate("cursor");
+  });
+
+  sourceArea.addEventListener("click", () => {
+    scheduleActiveHeadingUpdate("cursor");
+  });
+
+  window.addEventListener(
+    "scroll",
+    () => {
+      if (viewMode === "wysiwyg") scheduleActiveHeadingUpdate("scroll");
+    },
+    { passive: true }
+  );
 
   function syncScroll(fromEl, toEl, origin) {
     if (!scrollSyncEnabled || viewMode !== "split") return;
@@ -1775,13 +2445,19 @@
 
   wysiwygPane.addEventListener(
     "scroll",
-    () => syncScroll(wysiwygPane, sourceArea, "wysiwyg"),
+    () => {
+      syncScroll(wysiwygPane, sourceArea, "wysiwyg");
+      if (viewMode === "split") scheduleActiveHeadingUpdate("scroll");
+    },
     { passive: true }
   );
 
   sourceArea.addEventListener(
     "scroll",
-    () => syncScroll(sourceArea, wysiwygPane, "source"),
+    () => {
+      syncScroll(sourceArea, wysiwygPane, "source");
+      if (viewMode === "source") scheduleActiveHeadingUpdate("scroll");
+    },
     { passive: true }
   );
 
@@ -1876,6 +2552,98 @@
     updateEmptyPlaceholder();
     postToHost({ type: "mode", mode: viewMode, sourceMode: viewMode === "source" });
     postToHost({ type: "meta", ...collectMeta() });
+    updateInlineDiffMarkers();
+    scheduleActiveHeadingUpdate("scroll");
+  }
+
+
+  function deleteHeadingSection(id, line) {
+    if (viewMode === "source" || viewMode === "split") {
+      const val = sourceArea.value;
+      const headings = extractSourceHeadings(val);
+      if (headings.length === 0) return false;
+
+      let idx = -1;
+      if (typeof line === "number") {
+        idx = headings.findIndex((h) => h.line === line);
+      }
+      if (idx === -1 && id) {
+        const m = String(id).match(/^midad-h-(\d+)$/);
+        if (m) idx = Number(m[1]);
+      }
+      if (idx < 0 || idx >= headings.length) return false;
+
+      const target = headings[idx];
+      let endLine = null;
+      for (let j = idx + 1; j < headings.length; j++) {
+        if (headings[j].level <= target.level) {
+          endLine = headings[j].line;
+          break;
+        }
+      }
+
+      const lines = val.split("\n");
+      const stopLine = endLine !== null ? endLine : lines.length;
+      let startChar = 0;
+      for (let k = 0; k < target.line; k++) startChar += lines[k].length + 1;
+      let endChar = 0;
+      for (let k = 0; k < stopLine; k++) endChar += lines[k].length + 1;
+      if (endChar > val.length) endChar = val.length;
+      if (startChar > 0 && endChar === val.length && val[startChar - 1] === "\n") {
+        startChar -= 1;
+      }
+
+      sourceArea.focus();
+      sourceArea.setSelectionRange(startChar, endChar);
+      const ok = document.execCommand("delete");
+      if (!ok) {
+        sourceArea.value = val.slice(0, startChar) + val.slice(endChar);
+      }
+      syncSourceLang();
+      if (viewMode === "split") {
+        suppressDirty = true;
+        editor.innerHTML = markdownToHtml(sourceArea.value);
+        suppressDirty = false;
+      }
+      updateEmptyPlaceholder();
+      postToHost({ type: "meta", ...collectMeta() });
+      markDirty();
+      scheduleActiveHeadingUpdate("scroll");
+      return true;
+    }
+
+    const targetEl = editor.querySelector(`[data-heading-id="${id}"]`);
+    if (!targetEl) return false;
+    const targetLevel = Number(targetEl.tagName[1]) || 1;
+
+    pushUndoSnapshot(true);
+    const toRemove = [targetEl];
+    let cur = targetEl.nextElementSibling;
+    while (cur) {
+      if (/^H[1-6]$/.test(cur.tagName) && Number(cur.tagName[1]) <= targetLevel) {
+        break;
+      }
+      toRemove.push(cur);
+      cur = cur.nextElementSibling;
+    }
+    const nextFocus = cur || targetEl.previousElementSibling;
+    for (const node of toRemove) {
+      node.remove();
+    }
+    if (editor.children.length === 0) {
+      const p = document.createElement("p");
+      p.setAttribute("dir", "auto");
+      p.innerHTML = "<br>";
+      editor.appendChild(p);
+      placeCaretAtStart(p);
+    } else if (nextFocus) {
+      placeCaretAtStart(nextFocus);
+    }
+    updateEmptyPlaceholder();
+    postToHost({ type: "meta", ...collectMeta() });
+    markDirty();
+    scheduleActiveHeadingUpdate("scroll");
+    return true;
   }
 
   // --- Public API ---
@@ -1883,12 +2651,20 @@
     markdownToHtml,
     htmlToMarkdown: () => htmlToMarkdown(editor),
     detectDir,
+    slugifyHeading,
+    extractSourceHeadings,
+    buildTocMarkdown,
+    computeLineDiff,
 
     setUiLang(lang) {
       uiLang = lang === "ar" ? "ar" : "en";
       document.documentElement.lang = uiLang;
       editor.dataset.placeholder = tr("placeholder");
       sourceArea.placeholder = tr("sourcePlaceholder");
+      editor.querySelectorAll(".toc-title").forEach((n) => (n.textContent = tr("tocTitle")));
+      editor.querySelectorAll(".toc-refresh-btn").forEach((n) => (n.textContent = tr("tocRefresh")));
+      editor.querySelectorAll(".toc-remove-btn").forEach((n) => (n.textContent = tr("tocRemove")));
+      updateDiffModeLabels();
     },
 
     setBaseHref(uri) {
@@ -1953,6 +2729,7 @@
       clearFindHighlights();
       closeSlashMenu();
       suppressDirty = true;
+      lastTocSignature = "";
       sourceArea.value = md || "";
       syncSourceLang();
       editor.innerHTML = markdownToHtml(md || "");
@@ -1962,6 +2739,40 @@
       suppressDirty = false;
       updateEmptyPlaceholder();
       postToHost({ type: "meta", ...collectMeta() });
+      updateInlineDiffMarkers();
+      scheduleActiveHeadingUpdate("scroll");
+    },
+
+    setSavedBaseline(md) {
+      savedBaseline = md || "";
+      updateInlineDiffMarkers();
+      if (!diffDrawer.classList.contains("hidden")) renderDiffDrawer();
+    },
+
+    setPreviousVersion(md) {
+      previousVersion = md == null ? null : String(md);
+      if (!diffDrawer.classList.contains("hidden")) renderDiffDrawer();
+    },
+
+    setExternalDiskContent(md) {
+      externalDiskContent = md == null ? null : String(md);
+      if (!diffDrawer.classList.contains("hidden")) renderDiffDrawer();
+    },
+
+    setShowDiffMarkers(enabled) {
+      showDiffMarkers = Boolean(enabled);
+      document.body.classList.toggle("show-diff-markers", showDiffMarkers);
+      updateInlineDiffMarkers();
+    },
+
+    openDiffDrawer,
+    closeDiffDrawer,
+    toggleDiffDrawer(mode) {
+      if (!diffDrawer.classList.contains("hidden") && (!mode || mode === diffDrawerMode)) {
+        closeDiffDrawer();
+      } else {
+        openDiffDrawer(mode || "saved");
+      }
     },
 
     getMarkdown() {
@@ -1972,12 +2783,35 @@
       return htmlToMarkdown(editor);
     },
 
+    prepareForPrint() {
+      if (viewMode === "source") {
+        suppressDirty = true;
+        editor.innerHTML = markdownToHtml(sourceArea.value);
+        collectDomHeadings(editor);
+        suppressDirty = false;
+      }
+      return true;
+    },
+
     getExportHtml(docTitle) {
       clearFindHighlights();
+      if (viewMode === "source" || viewMode === "split") {
+        suppressDirty = true;
+        editor.innerHTML = markdownToHtml(sourceArea.value);
+        collectDomHeadings(editor);
+        suppressDirty = false;
+      } else {
+        collectDomHeadings(editor);
+      }
       const title = escapeHtml(docTitle || "Midad Document");
       const css = document.querySelector("style")?.textContent || "";
       const clone = editor.cloneNode(true);
-      clone.querySelectorAll(".code-toolbar, .table-toolbar, .frontmatter-block").forEach((n) => n.remove());
+      clone
+        .querySelectorAll(".code-toolbar, .table-toolbar, .frontmatter-block, .toc-actions")
+        .forEach((n) => n.remove());
+      clone.querySelectorAll("[contenteditable]").forEach((n) => n.removeAttribute("contenteditable"));
+      clone.querySelectorAll("[data-diff]").forEach((n) => n.removeAttribute("data-diff"));
+      clone.querySelectorAll("[data-heading-id]").forEach((n) => n.removeAttribute("data-heading-id"));
       const bodyClass = document.body.classList.contains("dark") ? "dark" : "";
       const dir = document.body.dataset.dir || "auto";
       const extraFontCss =
@@ -2007,9 +2841,117 @@ ${extraFontCss}</style>
 
     getFragmentHtml() {
       clearFindHighlights();
+      if (viewMode === "source" || viewMode === "split") {
+        suppressDirty = true;
+        editor.innerHTML = markdownToHtml(sourceArea.value);
+        collectDomHeadings(editor);
+        suppressDirty = false;
+      }
       const clone = editor.cloneNode(true);
-      clone.querySelectorAll(".code-toolbar, .table-toolbar, .frontmatter-block").forEach((n) => n.remove());
+      clone
+        .querySelectorAll(".code-toolbar, .table-toolbar, .frontmatter-block, .toc-actions")
+        .forEach((n) => n.remove());
+      clone.querySelectorAll("[contenteditable]").forEach((n) => n.removeAttribute("contenteditable"));
+      clone.querySelectorAll("[data-diff]").forEach((n) => n.removeAttribute("data-diff"));
       return clone.innerHTML;
+    },
+
+    getRichCopyPayload() {
+      clearFindHighlights();
+      if (viewMode === "source" || viewMode === "split") {
+        suppressDirty = true;
+        editor.innerHTML = markdownToHtml(sourceArea.value);
+        collectDomHeadings(editor);
+        suppressDirty = false;
+      }
+      const clone = editor.cloneNode(true);
+      clone
+        .querySelectorAll(".code-toolbar, .table-toolbar, .frontmatter-block, .toc-actions")
+        .forEach((n) => n.remove());
+      clone.querySelectorAll("[contenteditable]").forEach((n) => n.removeAttribute("contenteditable"));
+      clone.querySelectorAll("[data-diff]").forEach((n) => n.removeAttribute("data-diff"));
+
+      const cs = window.getComputedStyle(document.documentElement);
+      const arabicFont = (cs.getPropertyValue("--font-arabic") || "").trim() || '"Noto Sans Arabic", "Amiri", sans-serif';
+      const arabicWeight = (cs.getPropertyValue("--font-arabic-weight") || "400").trim();
+      const sansFont = (cs.getPropertyValue("--font-sans") || "").trim() || "system-ui, sans-serif";
+      const monoFont = (cs.getPropertyValue("--font-mono") || "").trim() || "monospace";
+      const globalDir = document.body.dataset.dir || "auto";
+
+      clone.querySelectorAll("*").forEach((el) => {
+        const tag = el.tagName;
+        const dir = el.getAttribute("dir");
+        if (dir === "rtl" || el.getAttribute("lang") === "ar" || globalDir === "rtl") {
+          el.style.direction = "rtl";
+          el.style.textAlign = "right";
+          if (!el.closest("pre, code")) {
+            el.style.fontFamily = arabicFont;
+            if (!/^H[1-6]$/.test(tag) && tag !== "STRONG" && tag !== "B" && tag !== "TH") {
+              el.style.fontWeight = arabicWeight;
+            }
+          }
+        } else if (dir === "ltr" || globalDir === "ltr") {
+          el.style.direction = "ltr";
+          el.style.textAlign = "left";
+        }
+        if (tag === "CODE" || tag === "PRE") {
+          el.style.fontFamily = monoFont;
+          el.style.direction = "ltr";
+          el.style.textAlign = "left";
+        }
+      });
+
+      const wrapperDir = globalDir === "rtl" ? "rtl" : globalDir === "ltr" ? "ltr" : detectDir(clone.textContent || "");
+      const wrapperFont = wrapperDir === "rtl" ? arabicFont : sansFont;
+      const html = `<div dir="${wrapperDir}" style="font-family: ${escapeHtml(wrapperFont)}; line-height: 1.75;">${clone.innerHTML}</div>`;
+      const plain = clone.innerText || clone.textContent || "";
+      return JSON.stringify({ html, plain });
+    },
+
+    insertOrUpdateToc() {
+      if (viewMode === "source" || viewMode === "split") {
+        const val = sourceArea.value;
+        const headings = extractSourceHeadings(val);
+        const tocMd = buildTocMarkdown(headings);
+        const tocRe = /<!--\s*TOC\s*-->[\s\S]*?<!--\s*\/TOC\s*-->/;
+        if (tocRe.test(val)) {
+          sourceArea.value = val.replace(tocRe, tocMd);
+        } else {
+          sourceArea.value = `${tocMd}\n\n${val}`;
+        }
+        if (viewMode === "split") {
+          suppressDirty = true;
+          editor.innerHTML = markdownToHtml(sourceArea.value);
+          suppressDirty = false;
+        }
+        markDirty();
+        postToHost({ type: "toast", text: tr("tocUpdated") });
+        return;
+      }
+
+      pushUndoSnapshot(true);
+      const headings = collectDomHeadings(editor);
+      const existing = editor.querySelector('.toc-block[data-auto-toc="true"]');
+      if (existing) {
+        lastTocSignature = "";
+        syncAutoTocIfPresent(headings);
+        existing.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        existing.classList.remove("heading-flash");
+        void existing.offsetWidth;
+        existing.classList.add("heading-flash");
+      } else {
+        const tmp = document.createElement("div");
+        tmp.innerHTML = createTocBlockHtml(headings);
+        const tocEl = tmp.firstElementChild;
+        const fm = editor.querySelector(":scope > .frontmatter-block");
+        const firstH1 = editor.querySelector(":scope > h1");
+        if (firstH1) firstH1.after(tocEl);
+        else if (fm) fm.after(tocEl);
+        else editor.prepend(tocEl);
+        tocEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+      markDirty();
+      postToHost({ type: "toast", text: tr("tocUpdated") });
     },
 
     setViewMode,
@@ -2020,13 +2962,20 @@ ${extraFontCss}</style>
       setViewMode(viewMode === "split" ? "wysiwyg" : "split");
     },
 
+    deleteHeadingSection,
+
     scrollToHeading(id, line) {
+      headingScrollLockUntil = Date.now() + 550;
+      emitActiveHeading(id || "");
       if (viewMode === "source" && typeof line === "number") {
         const lines = sourceArea.value.split("\n");
         let offset = 0;
         for (let i = 0; i < Math.min(line, lines.length); i++) offset += lines[i].length + 1;
         sourceArea.focus();
         sourceArea.setSelectionRange(offset, offset);
+        const cs = window.getComputedStyle(sourceArea);
+        const lh = parseFloat(cs.lineHeight) || 25;
+        sourceArea.scrollTop = Math.max(0, line * lh - 24);
         return;
       }
       const target = editor.querySelector(`[data-heading-id="${id}"]`);
@@ -2148,6 +3097,9 @@ ${extraFontCss}</style>
         else if (block) block.after(alEl);
         else editor.appendChild(alEl);
         placeCaretAtStart(alEl.querySelector("p"));
+      } else if (cmd === "toc") {
+        window.MidadEditor.insertOrUpdateToc();
+        return;
       } else if (cmd === "frontmatter") {
         if (!editor.querySelector(".frontmatter-block")) {
           const tmp = document.createElement("div");
