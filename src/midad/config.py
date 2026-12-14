@@ -32,9 +32,12 @@ class MidadConfig:
     focus_mode: bool = False
     scroll_sync: bool = True
     show_diff_markers: bool = True
+    restore_session: bool = True
     arabic_font: str = ""
     arabic_font_weight: int = 0
     recent_files: list[str] = field(default_factory=list)
+    session_files: list[str] = field(default_factory=list)
+    session_active_index: int = 0
 
     @classmethod
     def load(cls, path: Path | None = None) -> "MidadConfig":
@@ -69,6 +72,8 @@ class MidadConfig:
             cfg.scroll_sync = raw["scroll_sync"]
         if isinstance(raw.get("show_diff_markers"), bool):
             cfg.show_diff_markers = raw["show_diff_markers"]
+        if isinstance(raw.get("restore_session"), bool):
+            cfg.restore_session = raw["restore_session"]
         if isinstance(raw.get("arabic_font"), str):
             cfg.arabic_font = raw["arabic_font"].strip()
         if isinstance(raw.get("arabic_font_weight"), int):
@@ -78,6 +83,16 @@ class MidadConfig:
             cfg.recent_files = [
                 str(p) for p in raw["recent_files"] if isinstance(p, str)
             ][:10]
+        if isinstance(raw.get("session_files"), list):
+            seen_session: set[str] = set()
+            deduped: list[str] = []
+            for p in raw["session_files"]:
+                if isinstance(p, str) and p and p not in seen_session:
+                    seen_session.add(p)
+                    deduped.append(p)
+            cfg.session_files = deduped[:30]
+        if isinstance(raw.get("session_active_index"), int) and raw["session_active_index"] >= 0:
+            cfg.session_active_index = raw["session_active_index"]
         return cfg
 
     def save(self, path: Path | None = None) -> None:

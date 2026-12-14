@@ -74,11 +74,11 @@ class EditorTab:
             on_find_result=self._on_find_result,
             on_active_heading=self._on_active_heading,
             ui_lang=translator.lang,
+            theme_pref=config.theme,
             copied_toast=translator.t("copied_code"),
             enable_inspector=enable_inspector,
         )
         self.editor.set_zoom_level(config.zoom)
-        self.editor.set_theme_preference(config.theme)
         self.editor.set_direction(config.direction)
         self.editor.set_focus_mode(config.focus_mode)
         self.editor.set_scroll_sync(config.scroll_sync)
@@ -315,9 +315,86 @@ class MidadWindow(Adw.ApplicationWindow):
         self.connect("notify::is-active", self._on_window_active_changed)
         self._apply_theme_to_adw(config.theme)
         self._refresh_recent_menu()
+        self._restoring_session = False
 
-        # Open initial empty tab
-        self.new_tab()
+        # Restore previous session tabs if enabled, otherwise open initial empty tab
+        if not self._restore_session():
+            self.new_tab()
+
+    # --- Session Persistence ---
+
+    def _ordered_tabs(self) -> list[EditorTab]:
+        ordered: list[EditorTab] = []
+        n = self._tab_view.get_n_pages()
+        for idx in range(n):
+            page = self._tab_view.get_nth_page(idx)
+            tab = self._tabs_by_page.get(page)
+            if tab is not None:
+                ordered.append(tab)
+        return ordered
+
+    def _persist_session(self) -> None:
+        if self._restoring_session:
+            return
+        if not self._config.restore_session:
+            self._config.session_files = []
+            self._config.session_active_index = 0
+            self._config.save()
+            return
+        active = self.active_tab()
+        paths: list[str] = []
+        active_idx = 0
+        for tab in self._ordered_tabs():
+            if tab.current_file is not None:
+                p = tab.current_file.get_path()
+                if p:
+                    if tab is active:
+                        active_idx = len(paths)
+                    paths.append(p)
+        self._config.session_files = paths[:30]
+        self._config.session_active_index = active_idx if paths else 0
+        self._config.save()
+
+    def _restore_session(self) -> bool:
+        if not self._config.restore_session or not self._config.session_files:
+            return False
+        existing_paths = [p for p in self._config.session_files if Path(p).is_file()]
+        if not existing_paths:
+            return False
+        self._restoring_session = True
+        restored_pages: list[Adw.TabPage] = []
+        try:
+            for p in existing_paths:
+                gfile = Gio.File.new_for_path(p)
+                tab = self.new_tab(select=False)
+                if tab.load_gfile(gfile) and tab.page is not None:
+                    restored_pages.append(tab.page)
+                elif tab.page is not None:
+                    tab.dispose()
+                    self._tabs_by_page.pop(tab.page, None)
+                    self._tab_view.close_page(tab.page)
+            if restored_pages:
+                idx = max(0, min(self._config.session_active_index, len(restored_pages) - 1))
+                self._tab_view.set_selected_page(restored_pages[idx])
+                tab = self._tabs_by_page.get(restored_pages[idx])
+                if tab is not None:
+                    self.sync_from_active_tab(tab)
+                    self.sync_meta_from_tab(tab)
+                return True
+        finally:
+            self._restoring_session = False
+        return False
+
+    def toggle_restore_session(self) -> None:
+        self._config.restore_session = not self._config.restore_session
+        self._persist_session()
+        self.show_toast(
+            self._tr.t(
+                "restore_session_on"
+                if self._config.restore_session
+                else "restore_session_off"
+            )
+        )
 
     # --- Tab Management ---
 
@@ -368,6 +445,7 @@ class MidadWindow(Adw.ApplicationWindow):
                 if path:
                     self._config.add_recent_file(path)
                     self._refresh_recent_menu()
+        self._persist_session()
 
     def close_current_tab(self) -> None:
         page = self._tab_view.get_selected_page()
@@ -397,6 +475,7 @@ class MidadWindow(Adw.ApplicationWindow):
             self.sync_meta_from_tab(tab)
             if self._search_bar.get_search_mode():
                 self._on_find_changed()
+            self._persist_session()
 
     def _on_tab_close_page(self, _view: Adw.TabView, page: Adw.TabPage) -> bool:
         tab = self._tabs_by_page.get(page)
@@ -408,6 +487,8 @@ class MidadWindow(Adw.ApplicationWindow):
                 tab.dispose()
                 self._tabs_by_page.pop(page, None)
             self._tab_view.close_page_finish(page, confirm)
+            if confirm and not self._closing_window:
+                self._persist_session()
             if confirm and self._tab_view.get_n_pages() == 0 and not self._closing_window:
                 self.new_tab()
 
@@ -780,6 +861,7 @@ class MidadWindow(Adw.ApplicationWindow):
         view_sec.append(t("focus_mode"), "win.toggle-focus")
         view_sec.append(t("status_bar"), "win.toggle-statusbar")
         view_sec.append(t("diff_markers"), "win.toggle-diff-markers")
+        view_sec.append(t("restore_session"), "win.toggle-restore-session")
         view_sec.append(t("zoom_in"), "win.zoom-in")
         view_sec.append(t("zoom_out"), "win.zoom-out")
         view_sec.append(t("zoom_reset"), "win.zoom-reset")
@@ -935,6 +1017,28 @@ class MidadWindow(Adw.ApplicationWindow):
         tab = self.active_tab()
         if tab is not None:
             tab.editor.exec_command(cmd)
+
+    def undo_active(self) -> None:
+        focus = self.get_focus()
+        if isinstance(focus, Gtk.Editable) or (
+            focus is not None and isinstance(focus.get_parent(), Gtk.Editable)
+        ):
+            focus.activate_action("text.undo", None)
+            return
+        tab = self.active_tab()
+        if tab is not None:
+            tab.editor.undo()
+
+    def redo_active(self) -> None:
+        focus = self.get_focus()
+        if isinstance(focus, Gtk.Editable) or (
+            focus is not None and isinstance(focus.get_parent(), Gtk.Editable)
+        ):
+            focus.activate_action("text.redo", None)
+            return
+        tab = self.active_tab()
+        if tab is not None:
+            tab.editor.redo()
 
     def _set_outline_visible(self, visible: bool) -> None:
         self._split_view.set_show_sidebar(visible)
@@ -1390,6 +1494,7 @@ class MidadWindow(Adw.ApplicationWindow):
             tab.update_page_metadata()
             tab.watch_file()
             self.sync_from_active_tab(tab)
+            self._persist_session()
             self.show_toast(self._tr.t("saved"))
             if after_save is not None:
                 after_save()
@@ -1494,7 +1599,7 @@ class MidadWindow(Adw.ApplicationWindow):
         if width > 0 and height > 0:
             self._config.window_width = width
             self._config.window_height = height
-        self._config.save()
+        self._persist_session()
 
     def _on_close_request(self, _win: Gtk.Window) -> bool:
         self._save_window_state()
@@ -1553,12 +1658,15 @@ class MidadApplication(Adw.Application):
             ("open", win.open_file_dialog, ["<Primary>o"]),
             ("save", lambda: win.save_file(), ["<Primary>s"]),
             ("save-as", lambda: win.save_file_as(), ["<Primary><Shift>s"]),
+            ("undo", win.undo_active, ["<Primary>z"]),
+            ("redo", win.redo_active, ["<Primary><Shift>z", "<Primary>y"]),
             ("copy-rich-text", win.copy_rich_text, ["<Primary><Shift>c"]),
             ("copy-html", win.copy_as_html, []),
             ("insert-toc", win.insert_or_update_toc, ["<Primary><Shift>t"]),
             ("delete-outline-section", win.delete_outline_section, []),
             ("toggle-diff", win.toggle_diff_drawer, ["<Primary><Shift>d"]),
             ("toggle-diff-markers", win.toggle_diff_markers, []),
+            ("toggle-restore-session", win.toggle_restore_session, []),
             ("export-html", win.export_html_dialog, ["<Primary><Shift>e"]),
             ("print", win.print_document, ["<Primary>p"]),
             ("find", lambda: win.open_find(False), ["<Primary>f"]),

@@ -39,6 +39,7 @@ class MarkdownWebView(WebKit.WebView):
         on_find_result: Callable[[int, int], None] | None = None,
         on_active_heading: Callable[[str], None] | None = None,
         ui_lang: str = "en",
+        theme_pref: str = "system",
         copied_toast: str = "Code copied",
         enable_inspector: bool = False,
     ) -> None:
@@ -55,7 +56,7 @@ class MarkdownWebView(WebKit.WebView):
         self._pending_markdown: str | None = None
         self._pending_baseline: str | None = None
         self._pending_base_href: str | None = None
-        self._theme_pref: str = "system"
+        self._theme_pref: str = theme_pref if theme_pref in ("system", "light", "dark") else "system"
         self._direction_pref: str = "auto"
         self._ui_lang: str = ui_lang
         self._focus_mode: bool = False
@@ -82,13 +83,39 @@ class MarkdownWebView(WebKit.WebView):
         style_manager = Adw.StyleManager.get_default()
         style_manager.connect("notify::dark", self._on_theme_notify)
 
+        # Paint native WebKit surface immediately to match active theme (prevents white flash)
+        self._apply_surface_background(self._is_dark_effective())
         self._load_bundled_ui()
+
+    def _is_dark_effective(self) -> bool:
+        if self._theme_pref == "dark":
+            return True
+        if self._theme_pref == "light":
+            return False
+        return bool(Adw.StyleManager.get_default().get_dark())
+
+    def _apply_surface_background(self, is_dark: bool) -> None:
+        rgba = Gdk.RGBA()
+        rgba.parse("#1e1e1e" if is_dark else "#ffffff")
+        self.set_background_color(rgba)
 
     def _load_bundled_ui(self) -> None:
         web_pkg = importlib.resources.files("midad").joinpath("web")
         html = web_pkg.joinpath("index.html").read_text(encoding="utf-8")
         css = web_pkg.joinpath("editor.css").read_text(encoding="utf-8")
         js = web_pkg.joinpath("editor.js").read_text(encoding="utf-8")
+
+        is_dark = self._is_dark_effective()
+        if is_dark:
+            html = html.replace(
+                '<html lang="en">',
+                '<html lang="en" class="dark" style="background-color:#1e1e1e;color:#eceff4;">',
+                1,
+            ).replace(
+                '<body data-dir="auto" data-mode="wysiwyg" class="show-diff-markers">',
+                '<body data-dir="auto" data-mode="wysiwyg" class="show-diff-markers dark" style="background-color:#1e1e1e;color:#eceff4;">',
+                1,
+            )
 
         document = html.replace("/*__INLINE_CSS__*/", css).replace(
             "/*__INLINE_JS__*/", js
@@ -224,12 +251,8 @@ class MarkdownWebView(WebKit.WebView):
         self.sync_theme()
 
     def sync_theme(self) -> None:
-        if self._theme_pref == "dark":
-            is_dark = True
-        elif self._theme_pref == "light":
-            is_dark = False
-        else:
-            is_dark = Adw.StyleManager.get_default().get_dark()
+        is_dark = self._is_dark_effective()
+        self._apply_surface_background(is_dark)
         self._run_js(f"window.MidadEditor?.setDarkMode({json.dumps(is_dark)});")
 
     def set_direction(self, direction: str) -> None:

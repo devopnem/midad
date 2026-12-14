@@ -59,12 +59,18 @@ class TestMidadIntegrity(unittest.TestCase):
 
             cfg.scroll_sync = False
             cfg.show_diff_markers = False
+            cfg.restore_session = False
+            cfg.session_files = ["/tmp/one.md", "/tmp/two.md", "/tmp/one.md"]
+            cfg.session_active_index = 1
             cfg.arabic_font = "Cairo"
             cfg.arabic_font_weight = 500
             cfg.save(cfg_path)
             reloaded = MidadConfig.load(cfg_path)
             self.assertFalse(reloaded.scroll_sync)
             self.assertFalse(reloaded.show_diff_markers)
+            self.assertFalse(reloaded.restore_session)
+            self.assertEqual(reloaded.session_files, ["/tmp/one.md", "/tmp/two.md"])
+            self.assertEqual(reloaded.session_active_index, 1)
             self.assertEqual(reloaded.arabic_font, "Cairo")
             self.assertEqual(reloaded.arabic_font_weight, 500)
 
@@ -104,6 +110,9 @@ class TestMidadIntegrity(unittest.TestCase):
         self.assertIn("insertOrUpdateToc", js)
         self.assertIn("computeLineDiff", js)
         self.assertIn("deleteHeadingSection", js)
+        wv_src = (SRC / "midad" / "webview.py").read_text(encoding="utf-8")
+        self.assertIn("set_background_color", wv_src)
+        self.assertIn('class="dark"', wv_src)
 
         node = shutil.which("node")
         if node:
@@ -183,6 +192,70 @@ if (!toc.includes('<!-- TOC -->') || !toc.includes('- [العنوان الرئي
 const diff = api.computeLineDiff('سطر أول\nسطر قديم\nسطر أخير', 'سطر أول\nسطر معدّل\nسطر مضاف\nسطر أخير');
 if (diff.added !== 2 || diff.removed !== 1) {
   throw new Error('computeLineDiff failed: ' + JSON.stringify(diff));
+}
+// 5. Granular per-item diff markers (inserting 1 bullet marks ONLY that bullet as added)
+const baseList = ['li:أول', 'li:ثاني', 'li:ثالث', 'li:خامس'];
+const insertedList = ['li:أول', 'li:ثاني', 'li:ثالث', 'li:جملة مضافة جديدة', 'li:خامس'];
+const stInsert = api.computeUnitDiffStatuses(baseList, insertedList);
+if (JSON.stringify(stInsert) !== JSON.stringify([null, null, null, 'added', null])) {
+  throw new Error('Per-item insert diff failed: ' + JSON.stringify(stInsert));
+}
+const editedList = ['li:أول', 'li:ثاني معدّل', 'li:ثالث', 'li:خامس'];
+const stEdit = api.computeUnitDiffStatuses(baseList, editedList);
+if (JSON.stringify(stEdit) !== JSON.stringify([null, 'modified', null, null])) {
+  throw new Error('Per-item edit diff failed: ' + JSON.stringify(stEdit));
+}
+// 6. Tight Markdown paragraph grouping (no spurious blank lines inserted)
+const khutba = [
+  'أريد خطبة جمعة حول',
+  'الرياء',
+  '',
+  'أرجو أن تكون الخطبة مركبة من خطبتين:',
+  '# الخطبة الأولى',
+  '1. الفكرة الأولى',
+  '2. الفكرة الثانية',
+  'وبنفس الطريقة الخطبة الثانية.',
+  'حاول أن تكون الخطبة مدللة.',
+].join('\n');
+const khutbaHtml = api.markdownToHtml(khutba);
+if (!khutbaHtml.includes('أريد خطبة جمعة حول<br>الرياء')) {
+  throw new Error('Consecutive lines were not grouped with <br>: ' + khutbaHtml);
+}
+if (!khutbaHtml.includes('وبنفس الطريقة الخطبة الثانية.<br>حاول أن تكون الخطبة مدللة.')) {
+  throw new Error('Trailing consecutive lines were not grouped with <br>: ' + khutbaHtml);
+}
+if (!khutbaHtml.includes('data-tight="true"')) {
+  throw new Error('Tight block marker missing: ' + khutbaHtml);
+}
+// 7. Tables with <br>, multiline wrapped rows, and escaped pipes
+const tableMd = [
+  '| الموضع الحالي | التقسيم المقترح |',
+  '| --- | --- |',
+  '| **فصل 1** | **أولًا:** نص أول.<br>',
+  '',
+  '<br>**ثانيًا:** نص ثانٍ مع `<br>` حرفي. |',
+  '| **فصل 2** | وصف عادي مع \\| عمود |',
+  '| **فصل 3** | سطر أخير.',
+  '',
+  '|',
+].join('\n');
+const tableHtml = api.markdownToHtml(tableMd);
+const tbodyMatch = tableHtml.match(/<tbody>([\s\S]*?)<\/tbody>/);
+if (!tbodyMatch) {
+  throw new Error('Table tbody missing: ' + tableHtml);
+}
+const trCount = (tbodyMatch[1].match(/<tr>/g) || []).length;
+if (trCount !== 3) {
+  throw new Error(`Expected 3 table body rows, got ${trCount}: ` + tableHtml);
+}
+if (!tbodyMatch[1].includes('<br><br><strong>ثانيًا:</strong>')) {
+  throw new Error('Expected <br><br> and bold inside multiline table cell: ' + tbodyMatch[1]);
+}
+if (!tbodyMatch[1].includes('<code dir="ltr">&lt;br&gt;</code>')) {
+  throw new Error('Expected inline code `<br>` to stay escaped: ' + tbodyMatch[1]);
+}
+if (!tbodyMatch[1].includes('وصف عادي مع | عمود')) {
+  throw new Error('Expected escaped pipe to render literally inside cell: ' + tbodyMatch[1]);
 }
 console.log('NODE_TESTS_PASSED');
 """

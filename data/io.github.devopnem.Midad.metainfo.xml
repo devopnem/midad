@@ -26,6 +26,26 @@
   <url type="bugtracker">https://github.com/devopnem/midad/issues</url>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.7.3" date="2026-12-14">
+      <description>
+        <p>Fixed Markdown table rendering for cells with &lt;br&gt; line breaks, multiline wrapped pipe rows, and escaped pipes; preserved &lt;br&gt; on table serialization; and fixed RTL visual direction for Alt/Ctrl/Shift+ArrowLeft/ArrowRight navigation and selection in WebKitGTK.</p>
+      </description>
+    </release>
+    <release version="0.7.2" date="2026-12-04">
+      <description>
+        <p>Fixed RTL alignment and stray WebKit formatting when removing a bullet or numbered list item via Backspace or the list toolbar button.</p>
+      </description>
+    </release>
+    <release version="0.7.1" date="2026-12-03">
+      <description>
+        <p>Fixed Ctrl+Z/Ctrl+Y undo/redo on Arabic keyboard layouts, split mode, and sidebar focus; prevented spurious blank lines between consecutive Markdown lines; added ArrowUp caret rescue in WebKitGTK; and fixed RTL Shift+ArrowLeft/ArrowRight selection direction.</p>
+      </description>
+    </release>
+    <release version="0.7.0" date="2026-12-01">
+      <description>
+        <p>Automatic session persistence across restarts and external file opens, elimination of the brief white background flash when opening new tabs in dark mode, right-click outline section deletion, and granular per-item inline diff markers.</p>
+      </description>
+    </release>
     <release version="0.6.0" date="2026-11-30">
       <description>
         <p>Active heading tracking in the outline sidebar on scroll and cursor movement, live Auto-TOC generator with Unicode/Arabic slugs, clean multi-format export (standalone HTML, PDF print prep, and rich-text clipboard preserving Arabic fonts and BiDi), and inline diff viewer with external disk modification guard.</p>

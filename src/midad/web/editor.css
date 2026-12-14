@@ -245,6 +245,7 @@ body[data-dir="rtl"] .markdown-body h4,
 body[data-dir="rtl"] .markdown-body h5,
 body[data-dir="rtl"] .markdown-body h6,
 body[data-dir="rtl"] .markdown-body p,
+body[data-dir="rtl"] .markdown-body div:not(.code-block):not(.frontmatter-block),
 body[data-dir="rtl"] .markdown-body ul,
 body[data-dir="rtl"] .markdown-body ol,
 body[data-dir="rtl"] .markdown-body li,
@@ -284,14 +285,14 @@ body[data-dir="ltr"] .markdown-body table {
   margin-top: 0;
 }
 
-/* Inline Diff Change Bars on WYSIWYG blocks */
-body.show-diff-markers .markdown-body > [data-diff="added"],
-body.show-diff-markers .markdown-body > [data-diff="modified"] {
+/* Inline Diff Change Bars on WYSIWYG blocks & individual list/quote items */
+body.show-diff-markers .markdown-body [data-diff="added"],
+body.show-diff-markers .markdown-body [data-diff="modified"] {
   position: relative;
 }
 
-body.show-diff-markers .markdown-body > [data-diff="added"]::before,
-body.show-diff-markers .markdown-body > [data-diff="modified"]::before {
+body.show-diff-markers .markdown-body [data-diff="added"]::before,
+body.show-diff-markers .markdown-body [data-diff="modified"]::before {
   content: "";
   position: absolute;
   inset-block: 2px;
@@ -301,11 +302,28 @@ body.show-diff-markers .markdown-body > [data-diff="modified"]::before {
   pointer-events: none;
 }
 
-body.show-diff-markers .markdown-body > [data-diff="added"]::before {
+body.show-diff-markers .markdown-body li[data-diff="added"]::before,
+body.show-diff-markers .markdown-body li[data-diff="modified"]::before {
+  inset-inline-start: calc(-1.75em - 14px);
+}
+
+body.show-diff-markers .markdown-body ul.task-list > li[data-diff="added"]::before,
+body.show-diff-markers .markdown-body ul.task-list > li[data-diff="modified"]::before {
+  inset-inline-start: calc(-0.35em - 14px);
+}
+
+body.show-diff-markers .markdown-body blockquote > p[data-diff="added"]::before,
+body.show-diff-markers .markdown-body blockquote > p[data-diff="modified"]::before,
+body.show-diff-markers .markdown-body .gh-alert > p[data-diff="added"]::before,
+body.show-diff-markers .markdown-body .gh-alert > p[data-diff="modified"]::before {
+  inset-inline-start: -12px;
+}
+
+body.show-diff-markers .markdown-body [data-diff="added"]::before {
   background-color: var(--diff-add);
 }
 
-body.show-diff-markers .markdown-body > [data-diff="modified"]::before {
+body.show-diff-markers .markdown-body [data-diff="modified"]::before {
   background-color: var(--diff-mod);
 }
 
@@ -436,6 +454,12 @@ body.show-diff-markers .markdown-body > [data-diff="modified"]::before {
 
 .markdown-body p {
   margin: 0.65em 0;
+}
+
+.markdown-body p[data-tight="true"],
+.markdown-body ul[data-tight="true"],
+.markdown-body ol[data-tight="true"] {
+  margin-top: 0.2em;
 }
 
 .markdown-body p:empty::before {
@@ -1158,7 +1182,7 @@ mark.midad-find.active {
     font-family: var(--font-arabic) !important;
     font-weight: var(--font-arabic-weight) !important;
   }
-  body.show-diff-markers .markdown-body > [data-diff]::before {
+  body.show-diff-markers .markdown-body [data-diff]::before {
     display: none !important;
   }
   .markdown-body h1,
